@@ -10,7 +10,7 @@ const CHAIN_NAMES: Record<string, string> = {
   near: "NEAR", eth: "Ethereum", bsc: "BNB Chain", sol: "Solana", btc: "Bitcoin", zec: "Zcash", xrp: "XRP Ledger", doge: "Dogecoin", sui: "Sui",
   base: "Base", arb: "Arbitrum", op: "Optimism", pol: "Polygon", avax: "Avalanche", gnosis: "Gnosis", monad: "Monad", plasma: "Plasma",
   tron: "Tron", cardano: "Cardano", ltc: "Litecoin", bch: "Bitcoin Cash", dash: "Dash", stellar: "Stellar", aptos: "Aptos", ton: "TON",
-  starknet: "Starknet", bera: "Berachain",
+  starknet: "Starknet", bera: "Berachain", aleo: "Aleo",
 };
 // Pre-fill the signed-in EVM wallet on the chains where payouts treat it as the user's own (lib/payout-approval.ts).
 const EVM = new Set(["eth", "arb", "base", "op", "pol", "bsc"]);

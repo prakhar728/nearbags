@@ -1,6 +1,7 @@
 // Live reference prices (spec §7.1, §7.4), cached 60 s per asset.
 //
-// Crypto: median of Binance, Coinbase and Kraken tickers.
+// Crypto: median of Binance, Coinbase and Kraken tickers. Tokens no exchange lists (asset.pool): median of their
+// main DEX pool on DexScreener and GeckoTerminal and 1Click's own price.
 // Ondo stocks/ETFs: two independent views of what one TOKEN should cost.
 //   - "indicative": 1Click's token price (already includes Ondo's shares-per-token multiplier)
 //   - "underlying": live share price (Nasdaq incl. pre/after-hours, Yahoo 1m bars) × our dividend-derived multiplier
@@ -103,6 +104,31 @@ async function memeQuotes(a: Asset): Promise<Record<string, number>> {
   return out;
 }
 
+// GeckoTerminal network id → DexScreener chain id (they name a few chains differently).
+const DEXSCREENER_CHAIN: Record<string, string> = { eth: "ethereum" };
+
+/** Tokens no exchange lists: their main DEX pool (DexScreener, GeckoTerminal) and 1Click's own price. */
+async function poolQuotes(a: Asset): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  const { network, address } = a.pool!;
+  await Promise.allSettled([
+    j<{ pairs?: { priceUsd?: string }[] }>(`https://api.dexscreener.com/latest/dex/pairs/${DEXSCREENER_CHAIN[network] ?? network}/${encodeURIComponent(address)}`).then((r) => {
+      const v = r.pairs?.[0]?.priceUsd;
+      if (v) out.dexscreener = Number(v);
+    }),
+    j<{ data?: { attributes?: { base_token_price_usd?: string } } }>(`https://api.geckoterminal.com/api/v2/networks/${network}/pools/${encodeURIComponent(address)}`).then((r) => {
+      const v = r.data?.attributes?.base_token_price_usd;
+      if (v) out.geckoterminal = Number(v);
+    }),
+    oneClickIndicative().then((m) => {
+      const v = m.get(a.intentsAssetId);
+      if (v) out.oneclick = v;
+    }),
+  ]);
+  for (const k of Object.keys(out)) if (!(out[k] > 0) || !Number.isFinite(out[k])) delete out[k];
+  return out;
+}
+
 let tokenPriceCache: { at: number; prices: Map<string, number> } | null = null;
 async function oneClickIndicative(): Promise<Map<string, number>> {
   if (tokenPriceCache && Date.now() - tokenPriceCache.at < TTL_MS) return tokenPriceCache.prices;
@@ -129,7 +155,7 @@ export async function livePrice(assetId: string): Promise<LivePrice> {
     if (!price) throw new Error(`No live price for ${assetId}`);
     lp = { assetId, price, sources, disagreement: sources.dcl_mid && indexers.length ? Math.abs(sources.dcl_mid / median(indexers) - 1) : undefined, at: Date.now() };
   } else if (a.kind === "crypto") {
-    const sources = await cryptoQuotes(a.refTicker);
+    const sources = a.pool ? await poolQuotes(a) : await cryptoQuotes(a.refTicker);
     const vals = Object.values(sources);
     if (!vals.length) throw new Error(`No live price for ${assetId}`);
     lp = { assetId, price: median(vals), sources, at: Date.now() };

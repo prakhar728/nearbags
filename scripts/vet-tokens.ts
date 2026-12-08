@@ -8,24 +8,30 @@
 //   pnpm tsx scripts/vet-tokens.ts --json out.json also write every measurement
 //
 // Checks (a FAIL on any one keeps the token off the list):
-//   1. Tradable both ways on 1Click: a buy and a sell-back quote at $50 and at $500 (the largest leg: $1,000 × 50%),
-//      round trip ≤ 3% at both sizes (FLAG above 1.5%). Smallest leg that quotes becomes minLegUsd.
-//   2. Live prices from at least 2 of Binance, Coinbase and Kraken (the guard needs a median), agreeing within 2%, and
-//      within 2% of 1Click's own price (catches a ticker that means a different coin on an exchange).
-//   3. At least 90 days of daily closes from 2 of those exchanges (backtests).
+//   1. Tradable both ways on 1Click: buy, then sell back what was bought, at $50, $100, $250 and $500 (the largest
+//      leg: $1,000 × 50%). The largest size whose round trip costs ≤ 5% becomes the token's maxLegUsd (no cap when
+//      $500 passes); a token that can't round-trip $50 fails. Buyers see the cost of every leg before they confirm,
+//      so cost alone isn't a reason to keep a token off; a sell that can't be quoted at all is. Smallest leg that
+//      quotes becomes minLegUsd.
+//   2. A live price: 2+ of Binance, Coinbase and Kraken, agreeing within 2% and within 2% of 1Click's own price
+//      (catches a ticker that means a different coin on an exchange). Or, for a token no exchange lists, its main DEX
+//      pool on its home chain (DexScreener + GeckoTerminal): $50k+ liquidity, $5k+ traded a day (a pool nobody trades
+//      has a stale price), within 3% of 1Click's price.
+//   3. At least 90 days of daily closes: from 2 of those exchanges, or from the pool (GeckoTerminal).
 //   4. Contract on its home chain (GoPlus): EVM: source verified; no honeypot, tax, blacklist, pause, balance changes by
 //      the owner, hidden owner, self-destruct or adjustable slippage. Solana: no freeze authority, transfer fee, transfer
 //      hook, permanent delegate or non-transferable flag. Upgradeable proxies and mintable supply are FLAGs, not FAILs.
 //      Why it matters for a token held inside Intents: the bridge holds the real token on its home chain, so a freeze,
 //      pause or blacklist there can stop withdrawals and dry up solver quotes.
-//   5. Market cap at least $50M (CoinGecko; FLAG under $150M).
+//   5. Market cap: FLAG under $50M (CoinGecko). Not a FAIL: liquidity is what decides the cap, and buyers see the cost.
 import { binance, coinbase, kraken, type Bar } from "../src/lib/prices/sources";
 import { ASSETS, USDC } from "../src/lib/assets";
 import { writeFileSync } from "node:fs";
 
 const UA = { "User-Agent": "nearbags-listing-check/1.0", Accept: "application/json" };
 const ACCT = "0".repeat(63) + "1"; // any implicit account: dry quotes move nothing
-const SIZES = [50, 500];
+const SIZES = [50, 100, 250, 500];
+const MAX_ROUND_TRIP = 0.05;
 const MIN_LEG_TRIES = [3, 12, 32];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -33,7 +39,8 @@ interface OneClickToken { assetId: string; decimals: number; blockchain: string;
 type Verdict = "PASS" | "FLAG" | "FAIL";
 interface Result {
   symbol: string; chain: string; assetId: string; coingeckoId: string; decimals: number;
-  roundTrip: Record<number, number | null>; minLegUsd: number | null; maxRoundTripUsd: number | null;
+  roundTrip: Record<number, number | null>; minLegUsd: number | null; maxLegUsd: number | null;
+  priceSource?: "exchanges" | "pool"; pool?: Pool;
   live: Record<string, number>; historyDays: Record<string, number>; marketCap?: number; volume24h?: number;
   contract: { fails: string[]; flags: string[]; checked: string };
   fails: string[]; flags: string[]; verdict: Verdict;
@@ -140,6 +147,32 @@ async function historyDays(s: string): Promise<Record<string, number>> {
   return out;
 }
 
+// ---------- 3b. DEX pool prices (tokens no exchange lists) ----------
+
+// 1Click chain → DexScreener chainId and GeckoTerminal network.
+const DEX_NET: Record<string, { ds: string; gt: string }> = {
+  near: { ds: "near", gt: "near" }, sol: { ds: "solana", gt: "solana" }, base: { ds: "base", gt: "base" },
+  eth: { ds: "ethereum", gt: "eth" }, bsc: { ds: "bsc", gt: "bsc" }, arb: { ds: "arbitrum", gt: "arbitrum" },
+};
+interface Pool { network: string; address: string; price: number; liquidityUsd: number; volume24h: number; historyDays: number }
+
+/** The token's deepest pool on its home chain where it is the base token, with GeckoTerminal's daily history. */
+async function mainPool(t: OneClickToken): Promise<Pool | null> {
+  const net = DEX_NET[chainOf(t)];
+  const addr = t.contractAddress ?? homeAddress(t);
+  if (!net || !addr) return null;
+  type Pair = { chainId: string; pairAddress: string; baseToken: { address: string }; priceUsd?: string; liquidity?: { usd?: number }; volume?: { h24?: number } };
+  const r = await json<{ pairs?: Pair[] }>(`https://api.dexscreener.com/latest/dex/tokens/${addr}`).catch(() => ({ pairs: [] as Pair[] }));
+  const p = (r.pairs ?? [])
+    .filter((x) => x.chainId === net.ds && x.baseToken.address.toLowerCase() === addr.toLowerCase() && Number(x.priceUsd) > 0)
+    .sort((a, b) => (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0))[0];
+  if (!p) return null;
+  type O = { data?: { attributes?: { ohlcv_list?: number[][] } } };
+  const o = await json<O>(`https://api.geckoterminal.com/api/v2/networks/${net.gt}/pools/${encodeURIComponent(p.pairAddress)}/ohlcv/day?limit=1000&currency=usd&token=base`).catch(() => null);
+  await sleep(2500); // GeckoTerminal free tier: 30 calls a minute
+  return { network: net.gt, address: p.pairAddress, price: Number(p.priceUsd), liquidityUsd: p.liquidity?.usd ?? 0, volume24h: p.volume?.h24 ?? 0, historyDays: o?.data?.attributes?.ohlcv_list?.length ?? 0 };
+}
+
 // ---------- 4. Contract checks (GoPlus) ----------
 
 const EVM_CHAIN_ID: Record<string, number> = { eth: 1, base: 8453, arb: 42161, bsc: 56, gnosis: 100, pol: 137, avax: 43114, op: 10 };
@@ -229,19 +262,16 @@ async function main() {
     const s = EXCHANGE_SYMBOL[sym(t)] ?? sym(t);
     // Quotes one at a time: 1Click refuses bursts.
     const [live, hist] = await Promise.all([livePrices(s), historyDays(s)]);
-    const rt50 = await roundTrip(t, SIZES[0]);
-    const rt500 = await roundTrip(t, SIZES[1]);
-    const leg = await minLeg(t);
-    // When $500 fails, find the largest size that still round-trips, to see how far off it is.
-    let maxRt: number | null = rt500 != null ? 500 : null;
-    if (rt500 == null && rt50 != null) {
-      for (const usd of [250, 100]) {
-        if ((await roundTrip(t, usd)) != null) {
-          maxRt = usd;
-          break;
-        }
-      }
+    // Smallest first; stop at the first size that fails or costs too much.
+    const rts: Record<number, number | null> = {};
+    let maxLeg: number | null = null;
+    for (const usd of SIZES) {
+      const rt = await roundTrip(t, usd);
+      rts[usd] = rt;
+      if (rt == null || rt > MAX_ROUND_TRIP) break;
+      maxLeg = usd;
     }
+    const leg = maxLeg ? await minLeg(t) : null;
 
     let contract: Result["contract"];
     const addr = homeAddress(t);
@@ -252,35 +282,55 @@ async function main() {
 
     const fails = [...contract.fails];
     const flags = [...contract.flags];
-    for (const [usd, rt] of [[50, rt50], [500, rt500]] as const) {
-      if (rt == null) fails.push(usd === 500 && maxRt ? `round trips only up to $${maxRt}` : `no round trip at $${usd}`);
-      else if (rt > 0.03) fails.push(`round trip ${(rt * 100).toFixed(1)}% at $${usd}`);
-      else if (rt > 0.015) flags.push(`round trip ${(rt * 100).toFixed(1)}% at $${usd}`);
-    }
+    const pctOf = (x: number) => `${(x * 100).toFixed(1)}%`;
+    if (maxLeg == null) fails.push(rts[50] == null ? "no round trip at $50" : `round trip ${pctOf(rts[50])} at $50`);
+    else if (maxLeg < 500) flags.push(`capped at $${maxLeg} a leg`);
+    const worst = Math.max(...Object.values(rts).filter((x): x is number => x != null && x <= MAX_ROUND_TRIP));
+    if (worst > 0.015) flags.push(`round trip up to ${pctOf(worst)}`);
+
     const lv = Object.values(live);
-    if (lv.length < 2) fails.push(`live price from ${lv.length} exchange${lv.length === 1 ? "" : "s"}`);
+    const longHist = Object.values(hist).filter((d) => d >= 90).length;
+    const cexProblems: string[] = [];
+    if (lv.length < 2) cexProblems.push(`live price from ${lv.length} exchange${lv.length === 1 ? "" : "s"}`);
     else {
       const sorted = [...lv].sort((a, b) => a - b);
       const med = sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
-      if (Math.max(...lv) / Math.min(...lv) - 1 > 0.02) fails.push("exchanges disagree > 2%");
-      if (Math.abs(med / t.price - 1) > 0.02) fails.push(`exchange price ${med.toPrecision(4)} vs 1Click ${t.price.toPrecision(4)}`);
+      if (Math.max(...lv) / Math.min(...lv) - 1 > 0.02) cexProblems.push("exchanges disagree > 2%");
+      if (Math.abs(med / t.price - 1) > 0.02) cexProblems.push(`exchange price ${med.toPrecision(4)} vs 1Click ${t.price.toPrecision(4)}`);
     }
-    const longHist = Object.values(hist).filter((d) => d >= 90).length;
-    if (longHist < 2) fails.push(`90+ days of history from ${longHist} exchange${longHist === 1 ? "" : "s"}`);
+    if (longHist < 2) cexProblems.push(`90+ days of history from ${longHist} exchange${longHist === 1 ? "" : "s"}`);
+    let priceSource: Result["priceSource"];
+    let pool: Pool | undefined;
+    if (!cexProblems.length) priceSource = "exchanges";
+    else {
+      pool = (await mainPool(t)) ?? undefined;
+      const poolProblems: string[] = [];
+      if (!pool) poolProblems.push("no DEX pool on its home chain");
+      else {
+        if (pool.liquidityUsd < 50_000) poolProblems.push(`pool liquidity $${Math.round(pool.liquidityUsd / 1000)}k`);
+        if (pool.volume24h < 5_000) poolProblems.push(`pool trades $${Math.round(pool.volume24h)} a day`);
+        if (Math.abs(pool.price / t.price - 1) > 0.03) poolProblems.push(`pool price ${pool.price.toPrecision(4)} vs 1Click ${t.price.toPrecision(4)}`);
+        if (pool.historyDays < 90) poolProblems.push(`pool history ${pool.historyDays} days`);
+      }
+      if (poolProblems.length) fails.push(...cexProblems, ...poolProblems);
+      else {
+        priceSource = "pool";
+        flags.push(`priced from its ${pool!.network} pool`);
+      }
+    }
     const m = markets.get(t.coingeckoId!);
     if (!m) flags.push("no CoinGecko market data");
-    else if (m.market_cap < 50e6) fails.push(`market cap $${(m.market_cap / 1e6).toFixed(0)}M`);
-    else if (m.market_cap < 150e6) flags.push(`market cap $${(m.market_cap / 1e6).toFixed(0)}M`);
+    else if (m.market_cap < 50e6) flags.push(`market cap $${(m.market_cap / 1e6).toFixed(0)}M`);
 
     const r: Result = {
       symbol: sym(t), chain: t.blockchain, assetId: t.assetId, coingeckoId: t.coingeckoId!, decimals: t.decimals,
-      roundTrip: { 50: rt50, 500: rt500 }, minLegUsd: leg, maxRoundTripUsd: maxRt, live, historyDays: hist, marketCap: m?.market_cap, volume24h: m?.total_volume,
+      roundTrip: rts, minLegUsd: leg, maxLegUsd: maxLeg, priceSource, pool, live, historyDays: hist, marketCap: m?.market_cap, volume24h: m?.total_volume,
       contract, fails, flags, verdict: fails.length ? "FAIL" : flags.length ? "FLAG" : "PASS",
     };
     results.push(r);
     const pct = (x: number | null) => (x == null ? "  —  " : `${(x * 100).toFixed(2)}%`.padStart(6));
     console.log(
-      `${r.verdict.padEnd(4)} ${r.symbol.padEnd(9)} ${r.chain.padEnd(6)} rt $50 ${pct(rt50)} $500 ${pct(rt500)}  min $${leg ?? "—"}`.padEnd(60) +
+      `${r.verdict.padEnd(4)} ${r.symbol.padEnd(9)} ${r.chain.padEnd(6)} ${SIZES.map((u) => `$${u} ${pct(rts[u] ?? null)}`).join(" ")}  max $${maxLeg ?? "—"} min $${leg ?? "—"}`.padEnd(80) +
         ` ${[...fails, ...flags.map((f) => `(${f})`)].join("; ")}`,
     );
   }

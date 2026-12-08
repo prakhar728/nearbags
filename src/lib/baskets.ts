@@ -3,7 +3,7 @@ import "server-only";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { Source } from "@/db/schema";
-import { minBuyUsd } from "@/lib/basket-rules";
+import { maxBuyUsd, minBuyUsd } from "@/lib/basket-rules";
 import type { WeightInput } from "@/lib/trade/types";
 import type { TemplateId } from "@/lib/agent/templates";
 
@@ -29,6 +29,7 @@ export interface BasketView {
   creator: { id: number; handle: string | null; address: string; chain: "near" | "evm" };
   assets: (WeightInput & { why: string; sources: Source[] | null })[];
   minBuyUsd: number;
+  maxBuyUsd: number; // below RULES.maxBuyUsd when a thin token caps it
   /** Agent-managed: the public limits. The creator's strategy is never part of this view. */
   agent: {
     limits: { minWeightBps: number; maxWeightBps: number; maxChangeBps: number; maxTurnoverBps: number };
@@ -65,6 +66,7 @@ async function hydrate(rows: BasketRow[]): Promise<BasketView[]> {
       creator: { id: u.id, handle: u.handle, address: u.walletAddress, chain: u.walletChain },
       assets: a,
       minBuyUsd: minBuyUsd(a, r.feeBps + platformFeeBpsFor(Boolean(r.agent))),
+      maxBuyUsd: maxBuyUsd(a, r.feeBps + platformFeeBpsFor(Boolean(r.agent))),
       agent: r.agent ? { limits: r.agent.limits, template: r.agent.template?.id ?? null } : null,
     };
   });

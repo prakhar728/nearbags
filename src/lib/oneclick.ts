@@ -133,13 +133,27 @@ const defaultDeadline = (minutes: number) => new Date(Date.now() + minutes * 60_
 export const oneclick = {
   tokens: (opts: { ondo?: boolean } = {}) => call<TokenInfo[]>("GET", `/tokens${opts.ondo ? "?ondoTokens=1" : ""}`),
 
-  quote: (req: QuoteRequest, deadlineMinutes = 20) =>
-    call<QuoteResponse>("POST", "/quote", {
-      swapType: "EXACT_INPUT",
-      referral: "stonkbag", // Keep "stonkbag": the 1Click partner referral id; change only once 1Click confirms a new one.
-      deadline: defaultDeadline(deadlineMinutes),
-      ...req,
-    }),
+  /**
+   * "No liquidity" is asked once more after a short pause before it counts. Thin tokens' solvers miss the odd quote
+   * window (~3 s) and answer fine a moment later (WIF and RHEA, measured 2026-12-08). A refused quote creates nothing
+   * at 1Click, so asking again is safe for real quotes too.
+   */
+  quote: async (req: QuoteRequest, deadlineMinutes = 20) => {
+    const ask = () =>
+      call<QuoteResponse>("POST", "/quote", {
+        swapType: "EXACT_INPUT",
+        referral: "stonkbag", // Keep "stonkbag": the 1Click partner referral id; change only once 1Click confirms a new one.
+        deadline: defaultDeadline(deadlineMinutes),
+        ...req,
+      });
+    try {
+      return await ask();
+    } catch (e) {
+      if (!(e instanceof OneClickError && e.noLiquidity)) throw e;
+      await new Promise((r) => setTimeout(r, 1500));
+      return ask();
+    }
+  },
 
   /** Unsigned payload for spending from an Intents balance into a quote's deposit address. */
   generateIntent: (depositAddress: string, signerId: string, standard: "raw_ed25519" | "nep413" | "erc191" = "raw_ed25519") =>

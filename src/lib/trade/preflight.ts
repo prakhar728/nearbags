@@ -1,5 +1,7 @@
 // Preflight (spec §5.4 step 1, Q11): before any money moves, quote every leg and run the price guard.
-// Any leg that can't quote or is blocked → the whole buy is blocked.
+// Any leg that can't quote or is blocked → the whole buy is blocked. Each leg is also quoted back to USDC: a token that
+// could be bought but not sold right now would leave the bag stuck (sells are all-or-nothing), so that blocks the buy
+// too, and the buyer sees what selling straight away would return.
 import "server-only";
 import { getAsset, USDC } from "@/lib/assets";
 import { oneclick, OneClickError } from "@/lib/oneclick";
@@ -30,6 +32,7 @@ export interface LegCheck extends LegPlan {
   guard?: GuardResult;
   priceDisagreement?: number; // stocks: indicative vs underlying × multiplier
   venue?: "oneclick" | "rhea";
+  sellBackUsd?: number; // USDC a dry quote returns for selling amountOut straight back (the round trip)
 }
 
 export interface FeeSplit {
@@ -97,14 +100,18 @@ export async function checkBuyLegs(legs: LegPlan[], account = DRY_ACCOUNT): Prom
       const usd = Number(leg.usdcIn) / 1e6;
       const units = Number(q.quote.amountOut) / 10 ** asset.decimals;
       const g = guard({ side: "buy", usd, units, referencePrice: ref.price, kind: asset.kind, session });
+      const back = g.verdict === "block" ? null : await sellBack(asset.intentsAssetId, q.quote.amountOut, account);
       const reason =
         g.verdict === "block"
           ? `${asset.id} is quoting ${(g.deviation * 100).toFixed(1)}% above the market price right now.`
-          : undefined;
+          : back == null
+            ? cantSellBack(asset.id, asset.maxLegUsd)
+            : undefined;
       return {
         ...leg,
-        ok: g.verdict !== "block",
+        ok: g.verdict !== "block" && back != null,
         reason,
+        sellBackUsd: back ?? undefined,
         amountOut: q.quote.amountOut,
         amountOutFormatted: q.quote.amountOutFormatted,
         amountOutUsd: Number(q.quote.amountOutUsd),
@@ -121,6 +128,31 @@ export async function checkBuyLegs(legs: LegPlan[], account = DRY_ACCOUNT): Prom
   });
 }
 
+const cantSellBack = (id: string, cap?: number) =>
+  `${id} can be bought but not sold back at this size right now, so the bag could get stuck. ${cap ? `It takes up to $${cap} a buy; try` : "Try"} a smaller amount.`;
+
+/** USDC (in dollars) a dry quote gives for selling `amount` of a 1Click asset back. null = no route right now. */
+async function sellBack(assetId: string, amount: string, account: string): Promise<number | null> {
+  try {
+    const q = await oneclick.quote({
+      dry: true,
+      slippageTolerance: SLIPPAGE_BPS,
+      originAsset: assetId,
+      depositType: "INTENTS",
+      destinationAsset: USDC.intentsAssetId,
+      amount,
+      recipient: account,
+      recipientType: "INTENTS",
+      refundTo: account,
+      refundType: "INTENTS",
+    });
+    return Number(q.quote.amountOut) / 1e6;
+  } catch (e) {
+    if (e instanceof OneClickError && e.noLiquidity) return null;
+    throw e;
+  }
+}
+
 /** A meme-coin leg: quote USDC → meme on Rhea's DCL contract (exact, on-chain) and guard it against the pool mid. */
 async function checkRheaBuyLeg(leg: LegPlan, session: ReturnType<typeof usSession>): Promise<LegCheck> {
   const asset = getAsset(leg.assetId);
@@ -133,11 +165,25 @@ async function checkRheaBuyLeg(leg: LegPlan, session: ReturnType<typeof usSessio
     const usd = Number(leg.usdcIn) / 1e6;
     const units = Number(q.amountOut) / 10 ** asset.decimals;
     const g = guard({ side: "buy", usd, units, referencePrice: ref.price, kind: asset.kind, session });
+    let back: number | null = null;
+    if (g.verdict !== "block") {
+      try {
+        back = Number((await quoteLeg(asset.id, "USDC", q.amountOut)).amountOut) / 1e6;
+      } catch (e) {
+        if (!(e instanceof RheaNoLiquidity)) throw e;
+      }
+    }
     return {
       ...leg,
       venue: "rhea",
-      ok: g.verdict !== "block",
-      reason: g.verdict === "block" ? `${asset.id} is quoting ${(g.deviation * 100).toFixed(1)}% above its pool price right now (thin liquidity).` : undefined,
+      ok: g.verdict !== "block" && back != null,
+      reason:
+        g.verdict === "block"
+          ? `${asset.id} is quoting ${(g.deviation * 100).toFixed(1)}% above its pool price right now (thin liquidity).`
+          : back == null
+            ? cantSellBack(asset.id, asset.maxLegUsd)
+            : undefined,
+      sellBackUsd: back ?? undefined,
       amountOut: q.amountOut,
       amountOutFormatted: units.toLocaleString("en-US", { maximumFractionDigits: 2 }),
       amountOutUsd: units * ref.price,
@@ -158,6 +204,7 @@ export interface BuyPreflight {
   blockedBy: string[];
   warnings: string[];
   estValueUsd: number; // what the buyer ends up holding, per the quotes
+  sellBackUsd: number | null; // what selling it all straight back would return now (null when a leg is blocked)
 }
 
 export async function preflightBuy(params: {
@@ -186,5 +233,6 @@ export async function preflightBuy(params: {
     blockedBy,
     warnings,
     estValueUsd: legs.reduce((s, l) => s + (l.amountOutUsd ?? 0), 0),
+    sellBackUsd: blockedBy.length ? null : legs.reduce((s, l) => s + (l.assetId === "USDC" ? Number(l.usdcIn) / 1e6 : (l.sellBackUsd ?? 0)), 0),
   };
 }

@@ -29,6 +29,31 @@ export function minBuyUsd(weights: WeightInput[], feeBps: number): number {
   return Math.ceil(need / 5) * 5;
 }
 
+/**
+ * Largest buy (in USD paid in) that keeps every leg within its asset's maxLegUsd, after fees. Rounded down to $5 and
+ * never above RULES.maxBuyUsd. A thin token at a big weight brings the whole basket's maximum down.
+ */
+export function maxBuyUsd(weights: WeightInput[], feeBps: number): number {
+  const keep = 1 - feeBps / 10_000;
+  const cap = weights.reduce<number>((m, w) => {
+    const a = getAsset(w.assetId);
+    return a.maxLegUsd ? Math.min(m, a.maxLegUsd / ((w.weightBps / 10_000) * keep)) : m;
+  }, RULES.maxBuyUsd);
+  return Math.floor(cap / 5) * 5;
+}
+
+/** Why a basket can't be bought at any size: a thin token's cap sits below another token's minimum. */
+export function buyRangeProblem(weights: WeightInput[], feeBps: number): string | null {
+  const min = minBuyUsd(weights, feeBps);
+  const max = maxBuyUsd(weights, feeBps);
+  if (max >= min) return null;
+  const thin = weights
+    .filter((w) => getAsset(w.assetId).maxLegUsd)
+    .map((w) => `${w.assetId} (up to $${getAsset(w.assetId).maxLegUsd} a buy)`)
+    .join(", ");
+  return `This mix can't be bought: ${thin} caps the buy at $${max}, below the $${min} minimum. Give it less weight.`;
+}
+
 /** The most an AI agent may move one asset to (the strategist's hard cap, agent/strategist/src/policy.rs). */
 export const AGENT_MAX_WEIGHT_BPS = 8000;
 
@@ -54,6 +79,11 @@ export function validateWeights(weights: WeightInput[], opts: { maxWeightBps?: n
   if (sum !== 10_000) errs.push(`Weights add up to ${sum / 100}%, not 100%.`);
   const mix = memeMixProblem(weights.map((w) => w.assetId));
   if (mix) errs.push(mix);
+  // Fees scale the minimum and the maximum alike, so checking without them is close enough here; the buy rechecks.
+  if (!errs.length) {
+    const range = buyRangeProblem(weights, 0);
+    if (range) errs.push(range);
+  }
   return errs;
 }
 

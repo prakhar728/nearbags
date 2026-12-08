@@ -1,6 +1,7 @@
 "use client";
 // Sell 25/50/75/100% of a basket position, paid out in any token on any chain (spec §5.5). No fees on sells.
 import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ASSETS } from "@/lib/assets";
 import { useAuth } from "@/lib/client/auth";
@@ -8,6 +9,7 @@ import { driveOrder } from "@/lib/client/order-runner";
 import type { PayToken } from "@/lib/client/pay";
 import { CHAIN_NAMES, TokenPicker } from "./TokenPicker";
 import type { OrderView } from "@/lib/trade/orders";
+import { AssetTag } from "@/components/AssetLogo";
 
 const EVM = new Set(["eth", "arb", "base", "op", "pol", "bsc"]);
 
@@ -19,6 +21,71 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const PCTS = [25, 50, 75, 100];
+
+interface SellPreview {
+  legs: { assetId: string; usdOut?: number; marketUsd?: number; deviation?: number; problem?: string }[];
+  usdc: number;
+  totalUsd: number | null;
+  marketUsd: number | null;
+  problems: string[];
+}
+
+const usd = (x: number) => `$${x.toFixed(2)}`;
+const pctText = (x: number) => `${(Math.max(0, x) * 100).toFixed(1)}%`;
+
+/** The live quote for this sell: what each asset sells for and how far under the market price that is. */
+function SellQuote({ quote, quoting, onRefresh }: { quote: SellPreview | null; quoting: boolean; onRefresh: () => void }) {
+  if (!quote) {
+    return quoting ? (
+      <div role="status" className="well grid gap-2 p-3">
+        <span className="sr-only">Quoting every asset</span>
+        <Skeleton className="h-3 w-32" />
+        <Skeleton className="h-3 w-48" />
+      </div>
+    ) : null;
+  }
+  const cost = quote.totalUsd != null && quote.marketUsd != null ? quote.marketUsd - quote.totalUsd : null;
+  return (
+    <div className={`well grid gap-2 p-3 ${quoting ? "opacity-60" : ""}`}>
+      <div className="num flex justify-between text-xs">
+        <span className="text-muted">You get ≈</span>
+        <span className="font-medium">{quote.totalUsd != null ? usd(quote.totalUsd) : "—"}</span>
+      </div>
+      {cost != null && quote.marketUsd! > 0 && (
+        <div className="num flex justify-between text-xs">
+          <span className="text-muted">Swap cost vs market</span>
+          <span>
+            {usd(Math.max(0, cost))} · {pctText(cost / quote.marketUsd!)}
+          </span>
+        </div>
+      )}
+      <div className="grid gap-1.5 border-t border-[var(--line)] pt-2">
+        {quote.legs.map((l) => (
+          <div key={l.assetId} className="num flex justify-between gap-2 text-[11px] text-muted">
+            <AssetTag id={l.assetId} size={14} />
+            <span className={l.problem ? "text-loss" : (l.deviation ?? 0) > 0.015 ? "text-accent-fg" : ""}>
+              {l.problem ? "can't sell now" : l.usdOut != null ? `${usd(l.usdOut)} · ${pctText(l.deviation ?? 0)} cost` : "—"}
+            </span>
+          </div>
+        ))}
+        {quote.usdc > 0 && (
+          <div className="num flex justify-between gap-2 text-[11px] text-muted">
+            <AssetTag id="USDC" size={14} />
+            <span>{usd(quote.usdc)}</span>
+          </div>
+        )}
+      </div>
+      {quote.problems.map((p) => (
+        <p key={p} className="callout callout-warn text-xs text-loss">
+          {p}
+        </p>
+      ))}
+      <button type="button" onClick={onRefresh} disabled={quoting} className="justify-self-start text-[11px] text-faint underline underline-offset-2 hover:text-muted">
+        {quoting ? "Quoting…" : "Refresh quote"}
+      </button>
+    </div>
+  );
+}
 
 /** The asset that stops a partial sell: some leg would fall under 1Click's minimum swap for that asset. */
 function blockerFor(pct: number, holdings: { assetId: string; valueUsd: number }[]) {
@@ -48,6 +115,17 @@ export function SellPanel({ positionId, basketId, holdings = [], onDone }: { pos
       if (def) setPayout((c) => c || def.assetId);
     });
   }, [user?.chain]);
+
+  // What this sell would pay right now, leg by leg (dry quotes, no money moves). Refreshed when the percentage changes.
+  const preview = useQuery({
+    queryKey: ["sell-preview", positionId, pct],
+    queryFn: () => api<SellPreview>("/api/orders/sell/preview", { method: "POST", body: JSON.stringify({ positionId, pct }) }),
+    enabled: Boolean(user) && !view,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const quote = preview.data ?? null;
+  const quoting = preview.isFetching;
 
   const token = tokens.find((t) => t.assetId === payout);
   const defaultAddr = useMemo(() => {
@@ -111,6 +189,7 @@ export function SellPanel({ positionId, basketId, holdings = [], onDone }: { pos
       {token && !defaultAddr && (
         <input id={`sell-addr-${positionId}`} placeholder={`Your ${CHAIN_NAMES[token.chain] ?? token.chain} address`} value={address} onChange={(e) => setAddress(e.target.value.trim())} className="input num text-xs" />
       )}
+      {!view && <SellQuote quote={quote} quoting={quoting} onRefresh={() => void preview.refetch()} />}
       {view && (
         <div className="well grid gap-2 p-3">
           {view.legs.map((l) => (
@@ -128,7 +207,7 @@ export function SellPanel({ positionId, basketId, holdings = [], onDone }: { pos
           {step}
         </p>
       )}
-      <button type="button" disabled={!token || !to || !!step} onClick={sell} className="btn btn-primary btn-block">
+      <button type="button" disabled={!token || !to || !!step || !!quote?.problems.length} onClick={sell} className="btn btn-primary btn-block">
         DUMP {pct}%
       </button>
       <p className="fine text-center">No fees on selling. Only the swap cost.</p>

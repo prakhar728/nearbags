@@ -8,7 +8,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { ASSETS, getAsset, USDC, withdrawTarget } from "@/lib/assets";
 import { isNearAccountId, RheaNoLiquidity } from "@/lib/rhea";
-import { minBuyUsd, RULES } from "@/lib/basket-rules";
+import { maxBuyUsd, minBuyUsd, RULES } from "@/lib/basket-rules";
 import { getBasketById, platformFeeBpsFor, type BasketView } from "@/lib/baskets";
 import { creatorFeeRecipient } from "@/lib/treasury";
 import { revalidateBasket } from "@/lib/basket-pages";
@@ -231,7 +231,8 @@ export async function createBuyOrder(
   const creatorBps = isCreator ? 0 : basket.feeBps;
   const min = minBuyUsd(basket.assets, basket.feeBps + pf.bps);
   if (p.usd < min) throw new HttpError(400, `This basket's minimum buy is $${min}.`);
-  if (p.usd > RULES.maxBuyUsd) throw new HttpError(400, `The maximum buy is $${RULES.maxBuyUsd} for now.`);
+  const max = maxBuyUsd(basket.assets, creatorBps + pf.bps);
+  if (p.usd > max) throw new HttpError(400, max < RULES.maxBuyUsd ? `This basket's maximum buy is $${max}: some of its tokens trade thinly.` : `The maximum buy is $${max} for now.`);
 
   const pre = await preflightBuy({ weights: basket.assets, grossUsdc: BigInt(Math.floor(p.usd * 1e6)), creatorFeeBps: creatorBps, platformFeeBps: pf.bps, account: position.accountId });
   if (!pre.ok) throw new HttpError(409, pre.blockedBy.join(" "));
@@ -479,6 +480,69 @@ export async function submitLeg(s: Session, orderId: number, seq: number, signed
   }
 }
 
+// ---------- sell quotes (preflight, and the preview the sell panel shows) ----------
+
+export interface SellLegQuote {
+  assetId: string;
+  assetFrom: string;
+  amountIn: string;
+  usdOut?: number; // USDC the dry quote pays for this leg
+  marketUsd?: number; // the same amount at the live market (or pool) price
+  deviation?: number; // how far below the market the quote is (the cost of this leg)
+  problem?: string; // why this leg can't sell right now
+}
+
+/** Dry-quote selling pct% of every holding for USDC and run the guard. No money moves. */
+export async function quoteSell(accountId: string, assetIds: string[], pct: number): Promise<{ legs: SellLegQuote[]; usdcStart: bigint; problems: string[] }> {
+  const assets = [...new Set([...assetIds.map((id) => getAsset(id)), USDC])];
+  const bals = await balancesOf(accountId, assets.map((a) => a.intentsAssetId));
+  const legs: (SellLegQuote & { asset: ReturnType<typeof getAsset> })[] = [];
+  let usdcStart = 0n;
+  assets.forEach((a, i) => {
+    const amt = (BigInt(bals[i]) * BigInt(pct)) / 100n;
+    if (amt === 0n) return;
+    if (a.id === "USDC") usdcStart = amt;
+    else legs.push({ assetId: a.id, assetFrom: a.intentsAssetId, amountIn: amt.toString(), asset: a });
+  });
+
+  const session = usSession();
+  const thin = (a: ReturnType<typeof getAsset>) => (a.maxLegUsd && pct > 25 ? ` ${a.id} trades thinly: try selling a smaller percentage.` : "");
+  for (const l of legs) {
+    const units = Number(l.amountIn) / 10 ** l.asset.decimals;
+    if (l.asset.venue === "rhea") {
+      try {
+        const { usdcOut, guard: g } = await quoteRheaSell(l.asset.id, l.amountIn);
+        Object.assign(l, { usdOut: Number(usdcOut) / 1e6, marketUsd: units * g.referencePrice, deviation: g.deviation });
+        if (g.verdict === "block") l.problem = `${l.asset.id} would sell ${(g.deviation * 100).toFixed(1)}% below its pool price right now (thin liquidity). Try a smaller percentage.`;
+      } catch (e) {
+        l.problem = e instanceof RheaNoLiquidity ? e.message : `${l.asset.id}: ${(e as Error).message.slice(0, 120)}`;
+      }
+      continue;
+    }
+    try {
+      const [q, ref] = await Promise.all([
+        oneclick.quote({ dry: true, slippageTolerance: SLIPPAGE_BPS, originAsset: l.assetFrom, depositType: "INTENTS", destinationAsset: USDC.intentsAssetId, amount: l.amountIn, recipient: accountId, recipientType: "INTENTS", refundTo: accountId, refundType: "INTENTS" }),
+        livePrice(l.asset.id),
+      ]);
+      const g = guard({ side: "sell", usd: Number(q.quote.amountOut) / 1e6, units, referencePrice: ref.price, kind: l.asset.kind, session });
+      Object.assign(l, { usdOut: Number(q.quote.amountOut) / 1e6, marketUsd: units * ref.price, deviation: g.deviation });
+      if (g.verdict === "block") l.problem = `${l.asset.id} would sell ${(g.deviation * 100).toFixed(1)}% below the market price right now.${thin(l.asset)}`;
+    } catch (e) {
+      const below = e instanceof OneClickError && e.noLiquidity && l.asset.minLegUsd > 0 && pct < 100;
+      l.problem = below
+        ? `${l.asset.id}: ${pct}% of your holding may be under its $${l.asset.minLegUsd} minimum swap. Try a bigger percentage.`
+        : e instanceof OneClickError && e.noLiquidity
+          ? `${l.asset.id} isn't tradable right now.${thin(l.asset)}`
+          : `${l.asset.id}: ${(e as Error).message.slice(0, 120)}`;
+    }
+  }
+  return {
+    legs: legs.map((l) => ({ assetId: l.assetId, assetFrom: l.assetFrom, amountIn: l.amountIn, usdOut: l.usdOut, marketUsd: l.marketUsd, deviation: l.deviation, problem: l.problem })),
+    usdcStart,
+    problems: legs.flatMap((l) => (l.problem ? [l.problem] : [])),
+  };
+}
+
 // ---------- sell ----------
 
 export async function createSellOrder(s: Session, p: { positionId: number; pct: number; payoutAssetId: string; payoutAddress: string }) {
@@ -491,49 +555,8 @@ export async function createSellOrder(s: Session, p: { positionId: number; pct: 
   await assertNoOpenOrder(position.id);
   if (!(await payTokens()).some((t) => t.assetId === p.payoutAssetId)) throw new HttpError(400, "That payout token isn't supported.");
 
-  const assets = [...new Set([...basket.assets.map((a) => getAsset(a.assetId)), USDC])];
-  const bals = await balancesOf(position.accountId, assets.map((a) => a.intentsAssetId));
-  const legs: { assetFrom: string; amountIn: string; asset: ReturnType<typeof getAsset> }[] = [];
-  let usdcStart = 0n;
-  assets.forEach((a, i) => {
-    const amt = (BigInt(bals[i]) * BigInt(p.pct)) / 100n;
-    if (amt === 0n) return;
-    if (a.id === "USDC") usdcStart = amt;
-    else legs.push({ assetFrom: a.intentsAssetId, amountIn: amt.toString(), asset: a });
-  });
+  const { legs, usdcStart, problems } = await quoteSell(position.accountId, basket.assets.map((a) => a.assetId), p.pct);
   if (!legs.length && usdcStart === 0n) throw new HttpError(409, "Nothing to sell in this basket.");
-
-  // Preflight: every sell leg must quote now and pass the guard.
-  const session = usSession();
-  const problems: string[] = [];
-  for (const l of legs) {
-    if (l.asset.venue === "rhea") {
-      try {
-        const { guard: g } = await quoteRheaSell(l.asset.id, l.amountIn);
-        if (g.verdict === "block") problems.push(`${l.asset.id} would sell ${(g.deviation * 100).toFixed(1)}% below its pool price right now (thin liquidity). Try a smaller percentage.`);
-      } catch (e) {
-        problems.push(e instanceof RheaNoLiquidity ? e.message : `${l.asset.id}: ${(e as Error).message.slice(0, 120)}`);
-      }
-      continue;
-    }
-    try {
-      const [q, ref] = await Promise.all([
-        oneclick.quote({ dry: true, slippageTolerance: SLIPPAGE_BPS, originAsset: l.assetFrom, depositType: "INTENTS", destinationAsset: USDC.intentsAssetId, amount: l.amountIn, recipient: position.accountId, recipientType: "INTENTS", refundTo: position.accountId, refundType: "INTENTS" }),
-        livePrice(l.asset.id),
-      ]);
-      const g = guard({ side: "sell", usd: Number(q.quote.amountOut) / 1e6, units: Number(l.amountIn) / 10 ** l.asset.decimals, referencePrice: ref.price, kind: l.asset.kind, session });
-      if (g.verdict === "block") problems.push(`${l.asset.id} would sell ${(g.deviation * 100).toFixed(1)}% below the market price right now.`);
-    } catch (e) {
-      const below = e instanceof OneClickError && e.noLiquidity && l.asset.minLegUsd > 0 && p.pct < 100;
-      problems.push(
-        below
-          ? `${l.asset.id}: ${p.pct}% of your holding may be under its $${l.asset.minLegUsd} minimum swap. Try a bigger percentage.`
-          : e instanceof OneClickError && e.noLiquidity
-            ? `${l.asset.id} isn't tradable right now.`
-            : `${l.asset.id}: ${(e as Error).message.slice(0, 120)}`,
-      );
-    }
-  }
   if (problems.length) throw new HttpError(409, problems.join(" "));
 
   const [order] = await db()

@@ -1,7 +1,7 @@
 // Preflight a buy: quote every leg and run the price guard. No money moves.
 import { rateLimit } from "@/lib/ratelimit";
 import { z } from "zod";
-import { AGENT_MAX_WEIGHT_BPS, minBuyUsd, RULES, validateWeights } from "@/lib/basket-rules";
+import { AGENT_MAX_WEIGHT_BPS, maxBuyUsd, minBuyUsd, RULES, validateWeights } from "@/lib/basket-rules";
 import { handle, HttpError } from "@/lib/auth/session";
 import { getSettings } from "@/lib/settings";
 import { platformFee } from "@/lib/trade/orders";
@@ -34,13 +34,14 @@ export async function POST(request: Request) {
     const pf = platformFee(Boolean(agent)).bps;
     const min = minBuyUsd(weights, creatorFeeBps + pf);
     if (usd < min) throw new HttpError(400, `This basket's minimum buy is $${min}.`);
-    if (usd > RULES.maxBuyUsd) throw new HttpError(400, `The maximum buy is $${RULES.maxBuyUsd} for now.`);
+    const max = maxBuyUsd(weights, creatorFeeBps + pf);
+    if (usd > max) throw new HttpError(400, max < RULES.maxBuyUsd ? `This basket's maximum buy is $${max}: some of its tokens trade thinly.` : `The maximum buy is $${max} for now.`);
     const result = await preflightBuy({
       weights,
       grossUsdc: BigInt(Math.floor(usd * 1e6)),
       creatorFeeBps,
       platformFeeBps: pf,
     });
-    return Response.json({ minBuyUsd: min, ...result }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ minBuyUsd: min, maxBuyUsd: max, ...result }, { headers: { "Cache-Control": "no-store" } });
   });
 }

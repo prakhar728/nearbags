@@ -32,6 +32,7 @@ export interface BuyPanelBasket {
   name: string;
   feeBps: number;
   minBuyUsd: number;
+  maxBuyUsd?: number; // lower than $1,000 when a thin token caps how much one buy can put in it
   status: "draft" | "pending" | "live" | "closed" | "hidden";
   assets: WeightInput[];
   agentManaged?: boolean;
@@ -41,6 +42,7 @@ type Phase = "form" | "review" | "working" | "order";
 
 const EVM = new Set(["eth", "arb", "base", "op", "pol", "bsc"]);
 const usd = (x: number) => `$${x.toFixed(2)}`;
+const pctOf = (part: number, whole: number) => `${(whole > 0 ? Math.max(0, part / whole) * 100 : 0).toFixed(1)}%`;
 const units = (amount: string, decimals: number) => Number(amount) / 10 ** decimals;
 const symbolOf = (intentsId: string) => ASSETS.find((a) => a.intentsAssetId === intentsId)?.id ?? "?";
 
@@ -99,7 +101,7 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
   const tokenLabel = (t: PayToken) => (user?.chain === "near" && t.contract === "wrap.near" ? "NEAR" : t.symbol);
   const holding = token ? wallet.data?.get(token.assetId) : undefined;
   // "Use max": the holding in USD, less a little for gas when paying with a chain's own coin, capped at $1,000.
-  const maxUsd = holding && token ? Math.max(0, Math.min(1000, Math.floor((holding.usd * (token.contract && token.chain !== "near" ? 1 : 0.98) - (token.contract ? 0 : 0.5)) * 100) / 100)) : 0;
+  const maxUsd = holding && token ? Math.max(0, Math.min(basket.maxBuyUsd ?? 1000, Math.floor((holding.usd * (token.contract && token.chain !== "near" ? 1 : 0.98) - (token.contract ? 0 : 0.5)) * 100) / 100)) : 0;
   const amountNum = Number(amount);
 
   const elig = useQuery({
@@ -425,7 +427,8 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
   }
 
   const tooSmall = amountNum < basket.minBuyUsd;
-  const tooBig = amountNum > 1000;
+  const maxBuy = basket.maxBuyUsd ?? 1000;
+  const tooBig = amountNum > maxBuy;
 
   return (
     <Box title="Buy">
@@ -485,7 +488,7 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
           />
           <span className="flex items-center justify-between gap-2">
             <span className={`num whitespace-nowrap text-[11px] ${tooSmall || tooBig ? "text-loss" : "text-faint"}`}>
-              Min ${basket.minBuyUsd} · max $1,000
+              Min ${basket.minBuyUsd} · max ${maxBuy.toLocaleString("en-US")}
             </span>
             {holding && token && (
               <span className="num flex items-center gap-2 whitespace-nowrap text-[11px] text-faint">
@@ -695,22 +698,34 @@ function Review({ pre, usdIn }: { pre: BuyPreflight; usdIn: number }) {
       <Row k="Creator fee" v={usd(Number(pre.fees.creatorFee) / 1e6)} />
       <Row k="Platform fee" v={usd(Number(pre.fees.platformFee) / 1e6)} />
       {/* With a blocked leg the estimate would count that leg as lost, which reads like losing the money. Nothing is charged. */}
-      <Row k="Est. swap cost" v={pre.ok ? usd(swapCost) : "—"} />
+      <Row k="Est. swap cost" v={pre.ok ? `${usd(swapCost)} · ${pctOf(swapCost, Number(pre.fees.netUsdc) / 1e6)}` : "—"} />
       <Row k="You hold ≈" v={pre.ok ? usd(pre.estValueUsd) : "—"} strong />
-      {!pre.ok && <p className="text-xs text-muted">This basket can&rsquo;t be bought until every asset can be quoted. Nothing has been charged.</p>}
+      {/* The round trip: what this bag would return if sold the moment it's bought, fees and both swaps included. */}
+      {pre.ok && pre.sellBackUsd != null && usdIn > 0 && (
+        <Row k="Sold straight back ≈" v={`${usd(pre.sellBackUsd)} · −${pctOf(usdIn - pre.sellBackUsd, usdIn)}`} />
+      )}
+      {!pre.ok && <p className="text-xs text-muted">This basket can&rsquo;t be bought until every asset can be quoted both ways. Nothing has been charged.</p>}
       <div className="mt-1 grid gap-1.5 border-t border-[var(--line)] pt-3">
-        {pre.legs.map((l) => (
-          <div key={l.assetId} className="num flex justify-between gap-2 text-[11px] text-muted">
-            <span className="flex items-center gap-1.5">
-              <AssetTag id={l.assetId} size={14} />
-              {l.venue === "rhea" && <span className="text-faint">via Rhea</span>}
-            </span>
-            <span className={l.ok ? (l.guard?.verdict === "warn" ? "text-accent-fg" : "") : "text-loss"}>
-              {l.ok ? (l.amountOutUsd != null ? usd(l.amountOutUsd) : "—") : "blocked"}
-              {l.guard && l.ok ? ` · ${(l.guard.deviation * 100).toFixed(1)}% vs ${l.venue === "rhea" ? "pool" : "market"}` : ""}
-            </span>
-          </div>
-        ))}
+        <div className="num flex justify-between gap-2 text-[10px] uppercase tracking-wide text-faint">
+          <span>Asset</span>
+          <span>You get · cost vs {pre.legs.some((l) => l.venue === "rhea") ? "market/pool" : "market"}</span>
+        </div>
+        {pre.legs.map((l) => {
+          const thin = getAsset(l.assetId).maxLegUsd;
+          return (
+            <div key={l.assetId} className="num flex justify-between gap-2 text-[11px] text-muted">
+              <span className="flex items-center gap-1.5">
+                <AssetTag id={l.assetId} size={14} />
+                {l.venue === "rhea" && <span className="text-faint">via Rhea</span>}
+                {thin && <span className="text-faint" title={`Trades thinly: up to $${thin} of it per buy`}>thin</span>}
+              </span>
+              <span className={l.ok ? (l.guard?.verdict === "warn" ? "text-accent-fg" : "") : "text-loss"}>
+                {l.ok ? (l.amountOutUsd != null ? usd(l.amountOutUsd) : "—") : "blocked"}
+                {l.guard && l.ok ? ` · ${(Math.max(0, l.guard.deviation) * 100).toFixed(1)}%` : ""}
+              </span>
+            </div>
+          );
+        })}
       </div>
       {pre.legs.some((l) => l.venue === "rhea") && <MemeNotice compact />}
       {pre.blockedBy.map((b) => (

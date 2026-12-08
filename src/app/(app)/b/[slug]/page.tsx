@@ -54,9 +54,10 @@ export default async function BasketPage({ params }: PageProps<"/b/[slug]">) {
       <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-10">
         <Header b={b} />
         <div id="buy" className="rise scroll-mt-20 space-y-3 lg:sticky lg:top-24 lg:self-start" style={{ "--i": 2 } as React.CSSProperties}>
-          <BuyPanel basket={{ id: b.id, slug: b.slug, name: b.name, feeBps: b.feeBps, minBuyUsd: b.minBuyUsd, status: b.status, assets: weightsOf(b), agentManaged: !!b.agent }} />
+          <BuyPanel basket={{ id: b.id, slug: b.slug, name: b.name, feeBps: b.feeBps, minBuyUsd: b.minBuyUsd, maxBuyUsd: b.maxBuyUsd, status: b.status, assets: weightsOf(b), agentManaged: !!b.agent }} />
           <p className="fine px-1">
-            Min buy ${b.minBuyUsd} · creator fee {feePct(b.feeBps)} + platform fee on buys · selling is free.
+            Min buy ${b.minBuyUsd}
+            {b.maxBuyUsd < 1000 ? ` · max $${b.maxBuyUsd} (thin token)` : ""} · creator fee {feePct(b.feeBps)} + platform fee on buys · selling is free.
           </p>
         </div>
       </div>

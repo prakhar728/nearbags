@@ -30,6 +30,12 @@ export interface Asset {
   rhea?: RheaRoute; // set for venue "rhea"
   homeChain?: string; // 1Click chain the token itself lives on: "withdraw as tokens" sends it there unchanged
   coingeckoId?: string; // logo, and the fallback price source
+  // Thin tokens: the largest single swap that round-tripped (buy, then sell back) at ≤ 5% cost when listed
+  // (scripts/vet-tokens.ts). Caps how much one buy puts into this asset, so a holder can always sell back in one go.
+  maxLegUsd?: number;
+  // Tokens no exchange lists: price them from their main DEX pool on their home chain (GeckoTerminal network id and
+  // pool address, as DexScreener and GeckoTerminal both name it) instead of Binance/Coinbase/Kraken.
+  pool?: { network: string; address: string };
 }
 
 // "Withdraw as tokens" (spec §5.6): which 1Click asset and chain each holding leaves Intents as. Verified 2026-11-09
@@ -121,6 +127,28 @@ export const ASSETS: Asset[] = [
   { id: "SHIB", name: "Shiba Inu", kind: "crypto", intentsAssetId: "nep141:eth-0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce.omft.near", decimals: 18, refTicker: "SHIB", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "shiba-inu" },
   { id: "PENGU", name: "Pudgy Penguins", kind: "crypto", intentsAssetId: "nep141:sol-0xaad74c68eecfc9f8c5bdcea614f6167048c795ef.omdep.near", decimals: 6, refTicker: "PENGU", chainNote: "Solana", minLegUsd: 3, homeChain: "sol", coingeckoId: "pudgy-penguins" },
   { id: "XAUT", name: "Tether Gold", kind: "crypto", intentsAssetId: "nep141:eth-0x68749665ff8d2d112fa859aa293f07a622782f38.omft.near", decimals: 6, refTicker: "XAUT", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "tether-gold" },
+
+  // Added 2026-12-08, second pass: tokens that trade, but thinly, or that no exchange lists. Same contract checks as
+  // above; what changed is that cost and depth no longer keep a token off. Buyers see every leg's cost and what selling
+  // straight back would return, every buy is quoted back to USDC before it runs, and maxLegUsd caps one buy's leg at the
+  // largest size that round-tripped at ≤ 5% (scripts/vet-tokens.ts). Round trips measured: 0.8–1.9%.
+  // Priced from a DEX pool (no 2 exchanges): AURORA, RHEA, BOME. Market cap under $50M: all but WIF, SPX and TRUMP (INX $6M).
+  // Flags: KNC, COW upgradeable proxies; SPX (Solana) mint authority. RHEA (NEAR) checked by hand: standard NEP-141
+  // plus update_metadata, no mint/pause/upgrade method, no access keys (code 3XbB1xkQ…). Left out: ADI (its symbol is
+  // Analog Devices' ticker), and the NEAR memes whose pools trade under $5k a day (BLACKDRAGON, SHITZU, JAMBO, …).
+  { id: "AURORA", name: "Aurora", kind: "crypto", intentsAssetId: "nep141:eth-0xaaaaaa20d9e0e2461697782ef11675f668207961.omft.near", decimals: 18, refTicker: "AURORA", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "aurora-near", pool: { network: "eth", address: "0x629D22E6eEaC46A11dBC96be93b90aee9309Be4c" } },
+  { id: "RHEA", name: "Rhea", kind: "crypto", intentsAssetId: "nep141:token.rhealab.near", decimals: 18, refTicker: "RHEA", chainNote: "NEAR", minLegUsd: 3, homeChain: "near", coingeckoId: "rhea-2", pool: { network: "near", address: "refv1-6458" } },
+  { id: "KNC", name: "Kyber Network", kind: "crypto", intentsAssetId: "nep141:eth-0xdefa4e8a7bcba345f687a2f1456f5edd9ce97202.omft.near", decimals: 18, refTicker: "KNC", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "kyber-network-crystal" },
+  { id: "TURBO", name: "Turbo", kind: "crypto", intentsAssetId: "nep141:eth-0xa35923162c49cf95e6bf26623385eb431ad920d3.omft.near", decimals: 18, refTicker: "TURBO", chainNote: "Ethereum", minLegUsd: 3, maxLegUsd: 250, homeChain: "eth", coingeckoId: "turbo" },
+  { id: "WIF", name: "dogwifhat", kind: "crypto", intentsAssetId: "nep141:sol-b9c68f94ec8fd160137af8cdfe5e61cd68e2afba.omft.near", decimals: 6, refTicker: "WIF", chainNote: "Solana", minLegUsd: 3, maxLegUsd: 50, homeChain: "sol", coingeckoId: "dogwifcoin" },
+  { id: "BOME", name: "BOOK OF MEME", kind: "crypto", intentsAssetId: "nep141:sol-57d087fd8c460f612f8701f5499ad8b2eec5ab68.omft.near", decimals: 6, refTicker: "BOME", chainNote: "Solana", minLegUsd: 3, homeChain: "sol", coingeckoId: "book-of-meme", pool: { network: "solana", address: "DSUvc5qf5LJHHV5e2tD184ixotSnCnwj7i4jJa4Xsrmt" } },
+  { id: "COW", name: "CoW Protocol", kind: "crypto", intentsAssetId: "nep141:gnosis-0x177127622c4a00f3d409b75571e12cb3c8973d3c.omft.near", decimals: 18, refTicker: "COW", chainNote: "Gnosis", minLegUsd: 3, maxLegUsd: 100, homeChain: "gnosis", coingeckoId: "cow-protocol" },
+  { id: "BERA", name: "Berachain", kind: "crypto", intentsAssetId: "nep141:bera.omft.near", decimals: 18, refTicker: "BERA", chainNote: "Berachain", minLegUsd: 3, maxLegUsd: 100, homeChain: "bera", coingeckoId: "berachain-bera" },
+  { id: "KAITO", name: "Kaito", kind: "crypto", intentsAssetId: "nep141:base-0x98d0baa52b2d063e780de12f615f963fe8537553.omft.near", decimals: 18, refTicker: "KAITO", chainNote: "Base", minLegUsd: 3, maxLegUsd: 250, homeChain: "base", coingeckoId: "kaito" },
+  { id: "INX", name: "Infinex", kind: "crypto", intentsAssetId: "nep141:eth-0xdef1b2d939edc0e4d35806c59b3166f790175afe.omft.near", decimals: 18, refTicker: "INX", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "infinex-2" },
+  { id: "ALEO", name: "Aleo", kind: "crypto", intentsAssetId: "nep141:aleo.omft.near", decimals: 6, refTicker: "ALEO", chainNote: "Aleo", minLegUsd: 3, homeChain: "aleo", coingeckoId: "aleo" },
+  { id: "SPX", name: "SPX6900", kind: "crypto", intentsAssetId: "nep141:sol-c634d063ceff771aff0c972ec396fd915a6bbd0e.omft.near", decimals: 8, refTicker: "SPX", chainNote: "Solana", minLegUsd: 3, maxLegUsd: 100, homeChain: "sol", coingeckoId: "spx6900" },
+  { id: "TRUMP", name: "Official Trump", kind: "crypto", intentsAssetId: "nep141:sol-c58e6539c2f2e097c251f8edf11f9c03e581f8d4.omft.near", decimals: 6, refTicker: "TRUMP", chainNote: "Solana", minLegUsd: 3, maxLegUsd: 250, homeChain: "sol", coingeckoId: "official-trump" },
 
   // Meme coins on Rhea (research 2026-11-10/11). Neither is on 1Click; both have locked Rhea DCL pools against wNEAR
   // with ~$100k+ liquidity. Swaps cost ~1–1.5% each way at $10–$250 (the pool fee is 1%). minLegUsd is our own floor:

@@ -11,7 +11,7 @@ import { Label, Pairs } from "@/components/basket/Pairs";
 import { PageHeader } from "@/components/ui/Primitives";
 import type { AnalyticsView } from "@/lib/analytics/view";
 import { ASSETS, getAsset, type AssetKind } from "@/lib/assets";
-import { agentAssetProblem, minBuyUsd, RULES, validateWeights } from "@/lib/basket-rules";
+import { agentAssetProblem, maxBuyUsd, minBuyUsd, RULES, validateWeights } from "@/lib/basket-rules";
 import { MemeNotice } from "@/components/basket/MemeNotice";
 import { HORIZON_LABEL, HORIZONS, LIMITS, markdownProblems, type Horizon } from "@/lib/basket-text";
 import { useAuth } from "@/lib/client/auth";
@@ -76,6 +76,8 @@ export function Studio({ platformFeeBps: baseFeeBps, agentPlatformFeeBps }: { pl
   const weightErrors = useMemo(() => validateWeights(weights), [weights]);
   const sum = picks.reduce((s, p) => s + (Number.isFinite(p.pct) ? p.pct : 0), 0);
   const minBuy = weightErrors.length ? null : minBuyUsd(weights, feeBps + platformFeeBps);
+  // Below $1,000 when a thin token caps how much one buy can put into it.
+  const maxBuy = weightErrors.length ? null : maxBuyUsd(weights, feeBps + platformFeeBps);
   const hint = useMemo(() => (weightErrors.length ? null : minBuyHint(weights, feeBps + platformFeeBps)), [weights, weightErrors, feeBps, platformFeeBps]);
   const preview = usePreview(weightErrors.length ? null : weights);
   const hasMemes = picks.some((p) => getAsset(p.assetId).kind === "meme");
@@ -305,7 +307,7 @@ export function Studio({ platformFeeBps: baseFeeBps, agentPlatformFeeBps }: { pl
 
               {pickedBlock && <PausedNote reason={pickedBlock} />}
               {hasMemes && <MemeNotice />}
-              <MinBuy minBuy={minBuy} hint={hint} />
+              <MinBuy minBuy={minBuy} maxBuy={maxBuy} hint={hint} />
               <Nav next={canGo[0] ? () => setStep(1) : undefined} />
             </>
           )}
@@ -385,7 +387,7 @@ export function Studio({ platformFeeBps: baseFeeBps, agentPlatformFeeBps }: { pl
                 On a $100 buy you get <span className="num text-text">${(feeBps / 100).toFixed(2)}</span>. The platform takes{" "}
                 <span className="num text-text">{feePct(platformFeeBps)}</span>. Selling is free. The fee is frozen once you publish.
               </p>
-              <MinBuy minBuy={minBuy} hint={hint} />
+              <MinBuy minBuy={minBuy} maxBuy={maxBuy} hint={hint} />
               <AgentOption
                 blocked={agentBlocked}
                 on={agentActive}
@@ -566,7 +568,7 @@ function PausedNote({ reason }: { reason: string }) {
   );
 }
 
-function MinBuy({ minBuy, hint }: { minBuy: number | null; hint: string | null }) {
+function MinBuy({ minBuy, maxBuy, hint }: { minBuy: number | null; maxBuy: number | null; hint: string | null }) {
   return (
     <div className="well p-4">
       <div className="flex items-baseline justify-between">
@@ -576,6 +578,11 @@ function MinBuy({ minBuy, hint }: { minBuy: number | null; hint: string | null }
       <p className="mt-1 text-xs text-muted">
         {hint ?? "Every asset has a smallest trade the market will fill. The basket's minimum is set by the leg that hits it first, after fees. Floor $20."}
       </p>
+      {maxBuy != null && maxBuy < RULES.maxBuyUsd && (
+        <p className="mt-1 text-xs text-accent-fg">
+          Maximum buy ${maxBuy}: a thin token in this mix caps how much one buy can put into it. Less weight on it raises the cap.
+        </p>
+      )}
     </div>
   );
 }
