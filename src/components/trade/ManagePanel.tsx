@@ -6,8 +6,14 @@ import { useAuth } from "@/lib/client/auth";
 import { driveOrder } from "@/lib/client/order-runner";
 import type { OrderView } from "@/lib/trade/orders";
 
-const CHAIN_NAMES: Record<string, string> = { near: "NEAR", eth: "Ethereum", bsc: "BNB Chain", sol: "Solana", btc: "Bitcoin", zec: "Zcash", xrp: "XRP Ledger", doge: "Dogecoin", sui: "Sui" };
-const EVM = new Set(["eth", "bsc"]);
+const CHAIN_NAMES: Record<string, string> = {
+  near: "NEAR", eth: "Ethereum", bsc: "BNB Chain", sol: "Solana", btc: "Bitcoin", zec: "Zcash", xrp: "XRP Ledger", doge: "Dogecoin", sui: "Sui",
+  base: "Base", arb: "Arbitrum", op: "Optimism", pol: "Polygon", avax: "Avalanche", gnosis: "Gnosis", monad: "Monad", plasma: "Plasma",
+  tron: "Tron", cardano: "Cardano", ltc: "Litecoin", bch: "Bitcoin Cash", dash: "Dash", stellar: "Stellar", aptos: "Aptos", ton: "TON",
+  starknet: "Starknet", bera: "Berachain",
+};
+// Pre-fill the signed-in EVM wallet on the chains where payouts treat it as the user's own (lib/payout-approval.ts).
+const EVM = new Set(["eth", "arb", "base", "op", "pol", "bsc"]);
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { "Content-Type": "application/json" }, cache: "no-store" });

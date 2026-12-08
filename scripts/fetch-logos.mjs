@@ -16,6 +16,8 @@ const CRYPTO = { BTC: "bitcoin", ETH: "ethereum", SOL: "solana", NEAR: "near", Z
 const tokens = await fetch("https://1click.chaindefuser.com/v0/tokens?ondoTokens=1", { headers: UA }).then((r) => r.json());
 const byAsset = new Map(tokens.map((t) => [t.assetId, t.coingeckoId]));
 const want = { ...CRYPTO };
+// Assets that carry their own CoinGecko id (one line each in assets.ts).
+for (const m of src.matchAll(/id: "(\w+)",[^\n]*coingeckoId: "([^"]+)"/g)) want[m[1]] = m[2];
 for (const a of ondo) {
   const cg = byAsset.get(a.assetId);
   if (cg) want[a.id] = cg;

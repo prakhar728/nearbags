@@ -184,9 +184,9 @@ export async function kraken(sym: string, from: string): Promise<Bar[]> {
   return dedupe(rows.filter((c) => c[0] * 1000 + DAY <= Date.now()).map((c) => ({ date: utcDate(c[0] * 1000), close: Number(c[4]) })));
 }
 
-export async function coingecko(sym: string): Promise<Bar[]> {
+export async function coingecko(sym: string, coingeckoId?: string): Promise<Bar[]> {
   // Fallback only: the free API serves the last 365 days of daily prices.
-  const id = COINGECKO_ID[sym];
+  const id = coingeckoId ?? COINGECKO_ID[sym];
   if (!id) return [];
   const r = await getJson<{ prices: [number, number][] }>(
     `https://api.coingecko.com/api/v3/coins/${id}/market_chart?vs_currency=usd&days=365&interval=daily`,
@@ -237,7 +237,7 @@ export async function fetchSource(source: SourceName, asset: Asset, from: string
     case "kraken":
       return kraken(t, from);
     case "coingecko":
-      return coingecko(t);
+      return coingecko(t, asset.coingeckoId);
     case "geckoterminal":
       if (!asset.rhea) throw new Error(`${asset.id} has no pool for GeckoTerminal`);
       return geckoterminal(asset.rhea.geckoPool, from);

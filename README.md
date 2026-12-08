@@ -14,7 +14,7 @@ Buying a theme ("AI picks and shovels", "gold and bitcoin") means many separate 
 
 ## What nearbags does
 
-1. A creator picks up to 10 assets (19 Ondo stocks and ETFs, 9 crypto assets, USDC, and the NEAR meme coins HOOT, NEARLY and IMEME), sets weights and a fee of 0–1%, and writes a short thesis. The studio shows a backtest while they build.
+1. A creator picks up to 10 assets (19 Ondo stocks and ETFs, 31 crypto assets, USDC, and the NEAR meme coins HOOT, NEARLY and IMEME), sets weights and a fee of 0–1%, and writes a short thesis. The studio shows a backtest while they build.
 2. A buyer pays with whatever they hold (for example USDC on Base, ETH on Arbitrum, SOL). 1Click turns it into USDC inside a NEAR Intents account made for that position, then buys every asset at its weight.
 3. The buyer can sell 25–100% back to any token on any chain, reset to the target weights, or withdraw the real underlying tokens (for example TSLAon on BNB Chain).
 4. Optionally, the creator hands the weights to an agent: one of six rules (Fixed Mix, Equal Weight, Risk Balanced, Trend Guard, Volatility Target, Momentum Tilt) or their own strategy for an AI model. It runs daily on [OutLayer](https://outlayer.ai) in Intel TDX, and a separate signer, whose key only exists inside that hardware, signs each holder's swaps after checking them. Holders opt in when they buy; the agent can only swap inside their account.

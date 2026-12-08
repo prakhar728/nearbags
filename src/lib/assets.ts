@@ -28,6 +28,8 @@ export interface Asset {
   minLegUsd: number; // smallest single swap solvers quoted (measured 2026-11-09 pre-market) + ~20% margin. Preflight is still the final check.
   venue?: Venue; // default "oneclick"
   rhea?: RheaRoute; // set for venue "rhea"
+  homeChain?: string; // 1Click chain the token itself lives on: "withdraw as tokens" sends it there unchanged
+  coingeckoId?: string; // logo, and the fallback price source
 }
 
 // "Withdraw as tokens" (spec §5.6): which 1Click asset and chain each holding leaves Intents as. Verified 2026-11-09
@@ -47,6 +49,7 @@ export const WITHDRAW: Record<string, { assetId: string; chain: string }> = {
 export function withdrawTarget(a: Asset): { assetId: string; chain: string } {
   // Meme coins aren't on 1Click: they leave Intents unchanged, straight to a NEAR account (an ft_withdraw intent).
   if (a.venue === "rhea") return { assetId: a.intentsAssetId, chain: "near" };
+  if (a.homeChain) return { assetId: a.intentsAssetId, chain: a.homeChain };
   return WITHDRAW[a.id] ?? { assetId: a.intentsAssetId, chain: "bsc" };
 }
 
@@ -91,6 +94,33 @@ export const ASSETS: Asset[] = [
   { id: "DOGE", name: "Dogecoin", kind: "crypto", intentsAssetId: "nep141:doge.omft.near", decimals: 8, refTicker: "DOGE", chainNote: "Dogecoin", minLegUsd: 3 },
   { id: "SUI", name: "Sui", kind: "crypto", intentsAssetId: "nep141:sui.omft.near", decimals: 9, refTicker: "SUI", chainNote: "Sui", minLegUsd: 3 },
   { id: "BNB", name: "BNB", kind: "crypto", intentsAssetId: "nep245:v2_1.omni.hot.tg:56_11111111111111111111", decimals: 18, refTicker: "BNB", chainNote: "BNB Chain", minLegUsd: 3 },
+
+  // Added 2026-12-08 from scripts/vet-tokens.ts: tokens 1Click already holds inside NEAR Intents that passed the listing
+  // checks (round trip under 1% at $50 and $500, prices from 2+ exchanges with 90+ days of history, no blacklist, pause,
+  // tax or freeze on the home chain, market cap over $100M). Flagged but listed: ARB, AAVE and XAUT are upgradeable
+  // proxies run by their DAO or issuer; OP and VVV can mint more supply. Re-run the script before adding more.
+  { id: "AVAX", name: "Avalanche", kind: "crypto", intentsAssetId: "nep141:avax.omdep.near", decimals: 18, refTicker: "AVAX", chainNote: "Avalanche", minLegUsd: 3, homeChain: "avax", coingeckoId: "avalanche-2" },
+  { id: "ADA", name: "Cardano", kind: "crypto", intentsAssetId: "nep141:cardano.omft.near", decimals: 6, refTicker: "ADA", chainNote: "Cardano", minLegUsd: 3, homeChain: "cardano", coingeckoId: "cardano" },
+  { id: "TRX", name: "Tron", kind: "crypto", intentsAssetId: "nep141:tron.omft.near", decimals: 6, refTicker: "TRX", chainNote: "Tron", minLegUsd: 3, homeChain: "tron", coingeckoId: "tron" },
+  { id: "LTC", name: "Litecoin", kind: "crypto", intentsAssetId: "nep141:ltc.omft.near", decimals: 8, refTicker: "LTC", chainNote: "Litecoin", minLegUsd: 3, homeChain: "ltc", coingeckoId: "litecoin" },
+  { id: "BCH", name: "Bitcoin Cash", kind: "crypto", intentsAssetId: "nep141:bch.omft.near", decimals: 8, refTicker: "BCH", chainNote: "Bitcoin Cash", minLegUsd: 3, homeChain: "bch", coingeckoId: "bitcoin-cash" },
+  { id: "XLM", name: "Stellar", kind: "crypto", intentsAssetId: "nep245:v2_1.omni.hot.tg:1100_111bzQBB5v7AhLyPMDwS8uJgQV24KaAPXtwyVWu2KXbbfQU6NXRCz", decimals: 7, refTicker: "XLM", chainNote: "Stellar", minLegUsd: 3, homeChain: "stellar", coingeckoId: "stellar" },
+  { id: "APT", name: "Aptos", kind: "crypto", intentsAssetId: "nep141:aptos.omft.near", decimals: 8, refTicker: "APT", chainNote: "Aptos", minLegUsd: 3, homeChain: "aptos", coingeckoId: "aptos" },
+  { id: "DASH", name: "Dash", kind: "crypto", intentsAssetId: "nep141:dash.omft.near", decimals: 8, refTicker: "DASH", chainNote: "Dash", minLegUsd: 3, homeChain: "dash", coingeckoId: "dash" },
+  { id: "POL", name: "Polygon", kind: "crypto", intentsAssetId: "nep141:pol.omdep.near", decimals: 18, refTicker: "POL", chainNote: "Polygon", minLegUsd: 3, homeChain: "pol", coingeckoId: "polygon-ecosystem-token" },
+  { id: "MON", name: "Monad", kind: "crypto", intentsAssetId: "nep245:v2_1.omni.hot.tg:143_11111111111111111111", decimals: 18, refTicker: "MON", chainNote: "Monad", minLegUsd: 3, homeChain: "monad", coingeckoId: "monad" },
+  { id: "XPL", name: "Plasma", kind: "crypto", intentsAssetId: "nep141:plasma.omft.near", decimals: 18, refTicker: "XPL", chainNote: "Plasma", minLegUsd: 3, homeChain: "plasma", coingeckoId: "plasma" },
+  { id: "STRK", name: "Starknet", kind: "crypto", intentsAssetId: "nep141:starknet.omft.near", decimals: 18, refTicker: "STRK", chainNote: "Starknet", minLegUsd: 3, homeChain: "starknet", coingeckoId: "starknet" },
+  { id: "ARB", name: "Arbitrum", kind: "crypto", intentsAssetId: "nep141:arb-0x912ce59144191c1204e64559fe8253a0e49e6548.omft.near", decimals: 18, refTicker: "ARB", chainNote: "Arbitrum", minLegUsd: 3, homeChain: "arb", coingeckoId: "arbitrum" },
+  { id: "OP", name: "Optimism", kind: "crypto", intentsAssetId: "nep245:v2_1.omni.hot.tg:10_vLAiSt9KfUGKpw5cD3vsSyNYBo7", decimals: 18, refTicker: "OP", chainNote: "Optimism", minLegUsd: 3, homeChain: "op", coingeckoId: "optimism" },
+  { id: "LINK", name: "Chainlink", kind: "crypto", intentsAssetId: "nep141:eth-0x514910771af9ca656af840dff83e8264ecf986ca.omft.near", decimals: 18, refTicker: "LINK", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "chainlink" },
+  { id: "UNI", name: "Uniswap", kind: "crypto", intentsAssetId: "nep141:eth-0x1f9840a85d5af5bf1d1762f925bdaddc4201f984.omft.near", decimals: 18, refTicker: "UNI", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "uniswap" },
+  { id: "AAVE", name: "Aave", kind: "crypto", intentsAssetId: "nep141:eth-0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9.omft.near", decimals: 18, refTicker: "AAVE", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "aave" },
+  { id: "ASTER", name: "Aster", kind: "crypto", intentsAssetId: "nep141:bnb-0x000ae314e2a2172a039b26378814c252734f556a.omdep.near", decimals: 18, refTicker: "ASTER", chainNote: "BNB Chain", minLegUsd: 3, homeChain: "bsc", coingeckoId: "aster-2" },
+  { id: "VVV", name: "Venice", kind: "crypto", intentsAssetId: "nep141:base-0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf.omft.near", decimals: 18, refTicker: "VVV", chainNote: "Base", minLegUsd: 3, homeChain: "base", coingeckoId: "venice-token" },
+  { id: "SHIB", name: "Shiba Inu", kind: "crypto", intentsAssetId: "nep141:eth-0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce.omft.near", decimals: 18, refTicker: "SHIB", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "shiba-inu" },
+  { id: "PENGU", name: "Pudgy Penguins", kind: "crypto", intentsAssetId: "nep141:sol-0xaad74c68eecfc9f8c5bdcea614f6167048c795ef.omdep.near", decimals: 6, refTicker: "PENGU", chainNote: "Solana", minLegUsd: 3, homeChain: "sol", coingeckoId: "pudgy-penguins" },
+  { id: "XAUT", name: "Tether Gold", kind: "crypto", intentsAssetId: "nep141:eth-0x68749665ff8d2d112fa859aa293f07a622782f38.omft.near", decimals: 6, refTicker: "XAUT", chainNote: "Ethereum", minLegUsd: 3, homeChain: "eth", coingeckoId: "tether-gold" },
 
   // Meme coins on Rhea (research 2026-11-10/11). Neither is on 1Click; both have locked Rhea DCL pools against wNEAR
   // with ~$100k+ liquidity. Swaps cost ~1–1.5% each way at $10–$250 (the pool fee is 1%). minLegUsd is our own floor:
