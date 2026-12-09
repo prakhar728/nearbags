@@ -8,6 +8,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { ASSETS, getAsset, USDC, withdrawTarget } from "@/lib/assets";
 import { isNearAccountId, RheaNoLiquidity } from "@/lib/rhea";
+import { payoutAddressProblem } from "@/lib/payout-approval";
 import { maxBuyUsd, minBuyUsd, RULES } from "@/lib/basket-rules";
 import { getBasketById, platformFeeBpsFor, type BasketView } from "@/lib/baskets";
 import { creatorFeeRecipient } from "@/lib/treasury";
@@ -553,7 +554,10 @@ export async function createSellOrder(s: Session, p: { positionId: number; pct: 
   // As long as a request can run, so a slow 1Click can't let the lease lapse mid-preflight and open a second sell.
   return withLease(`position:${position.id}`, 300_000, BUSY, async () => {
   await assertNoOpenOrder(position.id);
-  if (!(await payTokens()).some((t) => t.assetId === p.payoutAssetId)) throw new HttpError(400, "That payout token isn't supported.");
+  const payToken = (await payTokens()).find((t) => t.assetId === p.payoutAssetId);
+  if (!payToken) throw new HttpError(400, "That payout token isn't supported.");
+  const wrongChain = payoutAddressProblem(payToken.blockchain, p.payoutAddress);
+  if (wrongChain) throw new HttpError(400, wrongChain);
 
   const { legs, usdcStart, problems } = await quoteSell(position.accountId, basket.assets.map((a) => a.assetId), p.pct);
   if (!legs.length && usdcStart === 0n) throw new HttpError(409, "Nothing to sell in this basket.");
@@ -681,6 +685,8 @@ export async function createWithdrawOrder(s: Session, p: { positionId: number; a
     const to = p.addresses[t.chain]?.trim();
     if (!to) throw new HttpError(400, `Add your ${t.chain.toUpperCase()} address to receive ${a.id}.`);
     if (a.venue === "rhea" && !isNearAccountId(to)) throw new HttpError(400, `${a.id} goes to a NEAR account: ${to} isn't one.`);
+    const wrongChain = payoutAddressProblem(t.chain, to);
+    if (wrongChain) throw new HttpError(400, `${a.id}: ${wrongChain}`);
     rows.push({ orderId: 0, seq: rows.length, assetFrom: a.intentsAssetId, assetTo: t.assetId, amountIn: bals[i], recipient: to });
   }
   if (!rows.length) throw new HttpError(409, "Nothing to withdraw.");

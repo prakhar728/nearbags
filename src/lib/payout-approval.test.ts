@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsApproval, payoutApprovalProblem, payoutApprovalText } from "./payout-approval";
+import { needsApproval, payoutAddressProblem, payoutApprovalProblem, payoutApprovalText } from "./payout-approval";
 
 describe("payout approvals", () => {
   const at = new Date("2026-11-18T10:00:00Z");
@@ -30,5 +30,11 @@ describe("payout approvals", () => {
     expect(needsApproval(["0xABC"], evm, ["arb"])).toEqual([]);
     expect(needsApproval(["0xABC"], evm, ["sui"])).toEqual(["0xABC"]);
     expect(needsApproval(["alice.near"], { chain: "near", address: "alice.near" }, ["near"])).toEqual([]);
+  });
+
+  it("refuses an Ethereum address on Starknet, where 1Click would take it", () => {
+    expect(payoutAddressProblem("starknet", "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")).toMatch(/Ethereum address/);
+    expect(payoutAddressProblem("starknet", "0x00d8da6bf26964af9d7eed9e03e53415d37aa96045000000000000000000000a")).toBeNull();
+    expect(payoutAddressProblem("eth", "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")).toBeNull();
   });
 });

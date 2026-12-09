@@ -52,3 +52,13 @@ export function needsApproval(addresses: string[], wallet: { chain: string; addr
     walletChainFits(wallet.chain, chains[i]) && (wallet.chain === "evm" ? a.trim().toLowerCase() === wallet.address.toLowerCase() : a.trim() === wallet.address);
   return [...new Set(addresses.map((a, i) => (a.trim() && !own(a, i) ? a.trim() : "")).filter(Boolean))];
 }
+
+/**
+ * A wrong-chain address 1Click would still take, or null. 1Click rejects malformed addresses itself, but Starknet
+ * reads any short 0x value as an address: an Ethereum wallet pasted there would get the tokens on an account the
+ * user can't open.
+ */
+export function payoutAddressProblem(chain: string, address: string): string | null {
+  if (chain === "starknet" && /^0x[0-9a-fA-F]{40}$/.test(address.trim())) return "That's an Ethereum address. A Starknet address is 0x followed by 64 characters.";
+  return null;
+}
