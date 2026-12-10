@@ -2,6 +2,15 @@
 
 Each version is a git tag (`git show v0.3.0`). Dates are when the version was tagged.
 
+## v0.3.1 (2026-12-10)
+
+Fixes from the first real-money test of the new tokens ($25 in, $24.64 out, 1.4% all-in):
+- A swap no solver will quote right now is tried again automatically for about four minutes before a retry button shows. In the test, WIF and BOME failed once this way and needed a manual retry.
+- The retry button no longer races the automatic runner ("This swap is already submitted"), and errors clear once the buy finishes.
+- Large token amounts show as 12,260 BOME, not 1.226e+4.
+- A newly listed token's backtest says its history appears within a day, and recovers minutes after its prices are stored instead of a day later.
+- Portfolio labels which P&L counts the sell value and which the market value.
+
 ## v0.3.0 (2026-12-10)
 
 **35 more crypto tokens, and you see the cost before you trade.**
