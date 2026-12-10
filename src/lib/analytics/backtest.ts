@@ -158,7 +158,7 @@ export function runBacktest(
   const wsum = holdings.reduce((s, h) => s + h.weight, 0);
   if (Math.abs(wsum - 1) > 1e-6) return { error: `Weights sum to ${wsum}, expected 1` };
   const missing = holdings.find((h) => h.kind !== "stable" && !series.get(h.ticker)?.size);
-  if (missing) return { error: `No price history for ${missing.assetId}` };
+  if (missing) return { error: `${missing.assetId} is newly listed: its price history appears within a day` };
 
   const mode = opts.mode ?? "hold";
   const maxYears = opts.maxYears ?? 5;

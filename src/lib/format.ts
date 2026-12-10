@@ -25,6 +25,12 @@ export function usd(x: number | null | undefined, opts: { compact?: boolean; cen
   return `${neg}$${a.toLocaleString("en-US", { minimumFractionDigits: opts.cents ? 2 : 0, maximumFractionDigits: opts.cents ? 2 : 0 })}`;
 }
 
+/** A token amount to `sig` significant digits, never in exponent form: 12258.8 → "12,259", 0.678728 → "0.6787". */
+export function tokenAmount(x: number, sig = 4) {
+  if (!Number.isFinite(x)) return "—";
+  return Number(x.toPrecision(sig)).toLocaleString("en-US", { maximumFractionDigits: 12 });
+}
+
 export const feePct = (bps: number) => `${+(bps / 100).toFixed(2)}%`;
 
 export function ago(iso: string, now = Date.now()) {

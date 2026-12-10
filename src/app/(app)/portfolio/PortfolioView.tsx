@@ -14,6 +14,7 @@ import { ClosedBags, PnlChart, TradeHistory } from "./History";
 import { GiftsSent } from "./GiftsSent";
 import { AssetTag } from "@/components/AssetLogo";
 import { venueOf } from "@/lib/trade/paused";
+import { tokenAmount } from "@/lib/format";
 
 const usd = (x: number) => `$${x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const signed = (x: number) => `${x >= 0 ? "+" : "−"}${usd(Math.abs(x))}`;
@@ -100,7 +101,9 @@ export function PortfolioView() {
           }
         />
         {rows.length > 0 && pnl != null ? (
-          <Stat size="lg" label="Open P&L" value={signed(pnl)} tone={pnl >= 0 ? "text-gain" : "text-loss"} sub={`on ${usd(cost)} in`} />
+          // Counted at what selling now would pay (when every asset can quote), so it can sit below the market-value
+          // figures elsewhere on the page by the swap cost. Say which.
+          <Stat size="lg" label="Open P&L" value={signed(pnl)} tone={pnl >= 0 ? "text-gain" : "text-loss"} sub={`${exitAll != null ? "if sold now · " : "at market · "}on ${usd(cost)} in`} />
         ) : (
           <Stat size="lg" label="Open bags" value={String(rows.length)} sub={!rows.length ? "nothing held right now" : settled.length < rows.length ? "a sale is on its way" : "a buy is still in progress"} />
         )}
@@ -110,7 +113,7 @@ export function PortfolioView() {
             label="All-time P&L"
             value={signed(all.pnlUsd)}
             tone={all.pnlUsd >= 0 ? "text-gain" : "text-loss"}
-            sub={`${((all.pnlUsd / all.investedUsd) * 100).toFixed(1)}% · ${usd(all.investedUsd)} in · ${usd(all.returnedUsd)} back`}
+            sub={`${((all.pnlUsd / all.investedUsd) * 100).toFixed(1)}% · ${usd(all.investedUsd)} in · ${usd(all.returnedUsd)} back${all.valueUsd > 0 ? " · open bags at market" : ""}`}
           />
         ) : h.isPending ? (
           <div className="space-y-2.5">
@@ -202,7 +205,7 @@ export function PortfolioView() {
                                   <td className="text-text">
                                     <AssetTag id={h.assetId} />
                                   </td>
-                                  <td className="r">{h.units.toPrecision(5)}</td>
+                                  <td className="r">{tokenAmount(h.units, 5)}</td>
                                   <td className="r">{usd(h.valueUsd)}</td>
                                   <td className="r">
                                     {(h.weightNowBps / 100).toFixed(1)}% <span className="text-faint">/ {(h.targetBps / 100).toFixed(0)}%</span>

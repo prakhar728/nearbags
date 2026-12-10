@@ -514,7 +514,8 @@ export function Studio({ platformFeeBps: baseFeeBps, agentPlatformFeeBps }: { pl
               <p className="max-w-xs text-sm text-muted">Pick 2–10 assets with weights that add to 100% to see the backtest.</p>
             </div>
           ) : preview.error ? (
-            <p className="callout callout-warn text-loss">{preview.error}</p>
+            // A new listing isn't a problem with the mix: say so plainly, not in red.
+            <p className={preview.error.includes("newly listed") ? "callout text-sm text-muted" : "callout callout-warn text-loss"}>{preview.error}</p>
           ) : preview.data ? (
             <div className={`space-y-6 transition-opacity ${preview.loading ? "opacity-60" : ""}`}>
               <BacktestView a={preview.data} compact />

@@ -1,7 +1,8 @@
 "use client";
 // Drives an order from the browser (spec §5.4–5.5). Idempotent: call it on any order in any state and it does the
 // next safe step — sign fees, prepare + sign + submit pending legs — then polls until the order is done.
-// Refunded/failed legs are left for the user to retry explicitly (retryLeg).
+// Refunded/failed legs are left for the user to retry explicitly (retryLeg). A step no solver will quote (503) is tried
+// again on its own for about four minutes, since thin tokens' solvers drop out for a minute or two at a time.
 //
 // Nothing is signed on the server's word alone (security audit 2026-11-18, #1). Before the key signs, the browser
 // checks the payload itself (lib/intents/expect.ts): fees are at most 1.6% of the USDC actually in the account, a
@@ -17,9 +18,13 @@ import type { OrderView } from "@/lib/trade/orders";
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) }, cache: "no-store" });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error ?? `Request failed (${r.status})`);
+  if (!r.ok) throw Object.assign(new Error(j.error ?? `Request failed (${r.status})`), { status: r.status });
   return j as T;
 }
+
+/** Seconds to wait before each automatic retry of a step no solver quoted: about four minutes in all. */
+export const NO_LIQUIDITY_WAITS = [10, 20, 30, 45, 60, 75];
+const isNoLiquidity = (e: unknown) => (e as { status?: number }).status === 503;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -77,14 +82,18 @@ export interface RunOptions {
   onUpdate: (v: OrderView) => void;
   signal?: AbortSignal;
   pollMs?: number;
-  /** A swap couldn't start: show the reason. Called with null once it starts. */
-  onLegError?: (seq: number, message: string | null) => void;
+  /**
+   * A swap couldn't start: show the reason. Called with null once it starts. `retryInS` is set while the runner will
+   * try it again by itself (no liquidity right now), so the screen can say so instead of offering a retry button.
+   */
+  onLegError?: (seq: number, message: string | null, retryInS?: number) => void;
   /** Payout or withdrawal addresses the user confirmed in this browser. Any other destination is refused. */
   confirmed?: readonly string[];
 }
 
 export async function driveOrder(orderId: number, key: BasketKey, { onUpdate, signal, pollMs = 4000, onLegError, confirmed = [] }: RunOptions): Promise<OrderView> {
   const legErrors = new Map<number, number>();
+  const waits = new Map<number, { n: number; at: number }>(); // no-liquidity retries: how many so far, next try time
   for (;;) {
     if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
     const v = await getOrder(orderId);
@@ -94,6 +103,7 @@ export async function driveOrder(orderId: number, key: BasketKey, { onUpdate, si
     if (v.next === "done") return v;
     if (v.next === "sign_fees") {
       legErrors.clear(); // a repaired order re-plans its swaps; give them fresh tries
+      waits.clear();
       const { intents } = await api<{ intents: Parameters<typeof signIntents>[1] }>(`/api/orders/${orderId}/fees`);
       const [usdc] = await balancesOf(key.accountId, [USDC.intentsAssetId]);
       const why = checkFees(intents, BigInt(usdc));
@@ -102,13 +112,23 @@ export async function driveOrder(orderId: number, key: BasketKey, { onUpdate, si
       continue;
     }
     if (v.next === "run_legs") {
-      const pending = v.legs.filter((l) => l.ready && (legErrors.get(l.seq) ?? 0) < 2);
+      const now = Date.now();
+      const pending = v.legs.filter((l) => l.ready && (legErrors.get(l.seq) ?? 0) < 2 && (waits.get(l.seq)?.at ?? 0) <= now);
       const one = (seq: number) =>
         runLeg(v, seq, key, confirmed)
-          .then(() => onLegError?.(seq, null))
+          .then(() => {
+            waits.delete(seq);
+            onLegError?.(seq, null);
+          })
           .catch((e) => {
             // A refusal to sign is final: never retry it, show it.
             if (e instanceof RefusedToSign) throw e;
+            const w = waits.get(seq)?.n ?? 0;
+            if (isNoLiquidity(e) && w < NO_LIQUIDITY_WAITS.length) {
+              waits.set(seq, { n: w + 1, at: Date.now() + NO_LIQUIDITY_WAITS[w] * 1000 });
+              onLegError?.(seq, (e as Error).message, NO_LIQUIDITY_WAITS[w]);
+              return;
+            }
             legErrors.set(seq, (legErrors.get(seq) ?? 0) + 1);
             onLegError?.(seq, (e as Error).message);
           });

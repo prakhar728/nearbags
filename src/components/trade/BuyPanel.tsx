@@ -25,6 +25,7 @@ import type { OrderView } from "@/lib/trade/orders";
 import type { WeightInput } from "@/lib/trade/types";
 import { AssetTag } from "@/components/AssetLogo";
 import { MemeNotice } from "@/components/basket/MemeNotice";
+import { tokenAmount } from "@/lib/format";
 
 export interface BuyPanelBasket {
   id: number;
@@ -75,7 +76,7 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
   const confirmedRef = useRef<string[]>([]);
   const [step, setStep] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [legErrs, setLegErrs] = useState<Record<number, string>>({});
+  const [legErrs, setLegErrs] = useState<Record<number, LegErr>>({});
   const router = useRouter();
   const doneStatus = view?.order.status;
   // A finished buy can change what the server renders (a creator's first buy takes the basket live, holdings and
@@ -158,13 +159,20 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
     runRef.current = ac;
     try {
       await driveOrder(orderId, k, {
-        onUpdate: setView,
+        onUpdate: (v) => {
+          setView(v);
+          // A finished buy has nothing left to go wrong: drop errors from steps that went through after all.
+          if (v.next === "done") {
+            setErr(null);
+            setLegErrs({});
+          }
+        },
         signal: ac.signal,
         confirmed,
-        onLegError: (seq, msg) =>
+        onLegError: (seq, msg, retryInS) =>
           setLegErrs((m) => {
             const next = { ...m };
-            if (msg) next[seq] = msg;
+            if (msg) next[seq] = { msg, retryAt: retryInS ? Date.now() + retryInS * 1000 : undefined };
             else delete next[seq];
             return next;
           }),
@@ -375,17 +383,26 @@ export function BuyPanel({ basket }: { basket: BuyPanelBasket }) {
   async function retry(seq: number) {
     if (!view || !keyRef.current) return;
     setErr(null);
+    setLegErrs((m) => {
+      const next = { ...m };
+      delete next[seq];
+      return next;
+    });
+    const leg = view.legs.find((l) => l.seq === seq);
+    // A step that never started belongs to the runner: restart it with fresh tries instead of racing it from here.
+    if (leg && (leg.status === "pending" || leg.status === "quoted")) {
+      void run(view.order.id, keyRef.current);
+      return;
+    }
     try {
       await retryLeg(view.order.id, seq, keyRef.current, confirmedRef.current);
-      setLegErrs((m) => {
-        const next = { ...m };
-        delete next[seq];
-        return next;
-      });
-      void run(view.order.id, keyRef.current);
     } catch (e) {
-      setErr((e as Error).message);
+      // Sent already (from another tab or the runner) is fine: the order view catches up on the next poll.
+      const now = await getOrder(view.order.id).catch(() => null);
+      const l = now?.legs.find((x) => x.seq === seq);
+      if (!l || !["submitted", "success"].includes(l.status)) setErr((e as Error).message);
     }
+    void run(view.order.id, keyRef.current);
   }
 
   // ---------- render ----------
@@ -739,7 +756,10 @@ function Review({ pre, usdIn }: { pre: BuyPreflight; usdIn: number }) {
   );
 }
 
-function OrderBox({ view, token, canPay, onPay, onRetry, onCancel, step, err, legErrs }: { view: OrderView; token?: PayToken; canPay: boolean; onPay: () => void; onRetry: (seq: number) => void; onCancel?: () => void; step: string | null; err: string | null; legErrs: Record<number, string> }) {
+/** A step that couldn't start. `retryAt`: the runner tries it again by itself then (no liquidity right now). */
+type LegErr = { msg: string; retryAt?: number };
+
+function OrderBox({ view, token, canPay, onPay, onRetry, onCancel, step, err, legErrs }: { view: OrderView; token?: PayToken; canPay: boolean; onPay: () => void; onRetry: (seq: number) => void; onCancel?: () => void; step: string | null; err: string | null; legErrs: Record<number, LegErr> }) {
   const o = view.order;
   const dep = o.deposit;
   type St = "done" | "now" | "todo" | "bad";
@@ -820,14 +840,16 @@ function OrderBox({ view, token, canPay, onPay, onRetry, onCancel, step, err, le
           {view.legs.map((l) => {
             const sym = l.isPayout ? "Payout" : symbolOf(l.assetTo);
             const tone = l.status === "success" ? "text-gain" : l.status === "refunded" || l.status === "failed" ? "text-loss" : "text-muted";
-            const stuck = (l.status === "pending" || l.status === "quoted") && legErrs[l.seq];
+            const le = legErrs[l.seq];
+            const stuck = (l.status === "pending" || l.status === "quoted") && le && !le.retryAt;
+            const waiting = (l.status === "pending" || l.status === "quoted") && le?.retryAt;
             return (
               <div key={l.seq} className="num grid gap-1 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   {l.isPayout || sym === "?" ? <span>{sym}</span> : <AssetTag id={sym} size={14} />}
                   <span className={tone}>
                     {l.status === "success" && l.amountOutActual && sym !== "?" && !l.isPayout
-                      ? `${units(l.amountOutActual, getAsset(sym).decimals).toPrecision(4)} ${sym}`
+                      ? `${tokenAmount(units(l.amountOutActual, getAsset(sym).decimals))} ${sym}`
                       : l.status}
                     {(l.status === "refunded" || l.status === "failed" || stuck) && (
                       <button type="button" onClick={() => onRetry(l.seq)} className="btn btn-secondary btn-sm ml-2 min-h-0 px-2.5 py-1">
@@ -836,7 +858,8 @@ function OrderBox({ view, token, canPay, onPay, onRetry, onCancel, step, err, le
                     )}
                   </span>
                 </div>
-                {stuck && <p className="text-[11px] leading-snug text-loss">{legErrs[l.seq]}</p>}
+                {stuck && <p className="text-[11px] leading-snug text-loss">{le.msg}</p>}
+                {waiting && <p className="text-[11px] leading-snug text-muted">No solver is quoting this right now. Trying again by itself…</p>}
                 {!stuck && l.venue === "rhea" && (l.status === "refunded" || l.status === "failed") && l.error && <p className="text-[11px] leading-snug text-loss">{l.error}</p>}
                 {l.venue === "rhea" && l.txHash && (
                   <a href={`https://nearblocks.io/txns/${l.txHash}`} target="_blank" rel="noreferrer" className="text-[11px] text-faint underline">

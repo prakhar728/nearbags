@@ -10,29 +10,35 @@ const TAG = "price-history";
 
 // cacheLife/cacheTag throw outside a Next server (scripts run this code with tsx, where "use cache" is a plain
 // string and nothing is cached). Same check Next makes before throwing.
-function cacheForADay() {
+// An empty answer is a ticker listed before its first price run: keep it for minutes, not a day, or a new token's
+// charts stay blank long after its prices are stored (2026-12-10, the 35-token listing).
+function cacheFor(rows: number) {
   if (!process.env.__NEXT_USE_CACHE) return;
-  cacheLife("days");
+  if (rows) cacheLife("days");
+  else cacheLife("minutes");
   cacheTag(TAG);
 }
 
 /** Every stored reference close for a ticker, oldest first, as [date, close]. */
 export async function storedCloses(ticker: string): Promise<[string, number][]> {
   "use cache: remote";
-  cacheForADay();
   const rows = await db()
     .select({ date: schema.priceMedian.date, close: schema.priceMedian.close })
     .from(schema.priceMedian)
     .where(eq(schema.priceMedian.ticker, ticker))
     .orderBy(asc(schema.priceMedian.date));
+  cacheFor(rows.length);
   return rows.map((r) => [r.date, r.close]);
 }
 
 /** Every stored dividend for a ticker, from every source. */
 export async function storedDividends(ticker: string): Promise<{ source: string; date: string; amount: number }[]> {
   "use cache: remote";
-  cacheForADay();
   const rows = await db().select().from(schema.dividends).where(eq(schema.dividends.ticker, ticker));
+  if (process.env.__NEXT_USE_CACHE) {
+    cacheLife("days"); // most tickers have no dividends: empty is the normal answer here
+    cacheTag(TAG);
+  }
   return rows.map((r) => ({ source: r.source, date: r.exDate, amount: r.amount }));
 }
 

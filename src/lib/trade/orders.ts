@@ -407,7 +407,13 @@ export async function prepareLeg(s: Session, orderId: number, seq: number, opts:
       ...(opts.agent && platformFee().account ? { appFees: [{ recipient: platformFee().account!, fee: AGENT_SWAP_APP_FEE_BPS }] } : {}),
     });
   } catch (e) {
-    const msg = e instanceof OneClickError && e.noLiquidity ? "No liquidity for this swap right now." : (e as Error).message.slice(0, 200);
+    // No solver answered. Usually a gap of a minute or two on thin tokens: 503 tells the browser to keep trying, and it
+    // doesn't count toward the attempt cap, since no quote was issued.
+    if (e instanceof OneClickError && e.noLiquidity) {
+      await setLeg(leg.id, { error: "No liquidity for this swap right now." });
+      throw new HttpError(503, "No liquidity for this swap right now.");
+    }
+    const msg = (e as Error).message.slice(0, 200);
     await setLeg(leg.id, { error: msg, attempts: leg.attempts + 1 });
     throw new HttpError(409, msg);
   }
